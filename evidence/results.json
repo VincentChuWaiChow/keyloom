@@ -1,0 +1,29 @@
+{
+  "package": "keyloom",
+  "version": "0.1.0",
+  "run_date": "2026-12-18",
+  "passed_local": [
+    "aws::cannot_overwrite_metadata",
+    "aws::native_contract",
+    "aws::synthetic_contract",
+    "corrupted_identity_does_not_escape_repository",
+    "every_write_belongs_to_exactly_one_read_partition",
+    "independent_events_spread_even_for_one_match",
+    "memory_contract",
+    "mongo_contract",
+    "oracle_local_contract",
+    "reject_ambiguous_or_unbounded_keys",
+    "skew_and_single_item_control",
+    "tournament_golden_keys"
+  ],
+  "omitted": [
+    "cosmos_local_contract"
+  ],
+  "spec_example": "PASS",
+  "managed": {
+    "aws": "NOT_RUN",
+    "azure": "NOT_RUN",
+    "oci": "NOT_RUN",
+    "tencent": "NOT_RUN"
+  }
+}

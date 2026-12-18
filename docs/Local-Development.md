@@ -1,0 +1,71 @@
+# Keyloom local development
+
+Run the databases in Docker and Rust on the host. Use synthetic data. These endpoints are for a trusted workstation and expose local test protocols without production authentication.
+
+## Start with a single adapter
+
+From the directory containing `Cargo.toml`, use Docker Desktop with Linux containers or a local Docker Engine with the Compose plugin. Check `docker compose up --help` for `--wait` and `--wait-timeout`. Install the Rust prerequisites in the [README](../README.md). On Windows, use a WSL2 shell with Docker integration for the helper.
+
+```sh
+bash scripts/test-local.sh dynamodb
+```
+
+The helper validates Compose, starts the selected service, waits up to 240 seconds for health, then runs the Rust contract tests including the integration tests. It returns a failing exit status if startup or testing fails. It leaves services running for debugging. No cloud account, credentials file or environment setup is required. The first run downloads images and Cargo dependencies.
+
+| Helper argument | Docker image and role | Host endpoint | Cargo feature |
+|---|---|---|---|
+| `dynamodb` | [DynamoDB Local 3.3.2](https://hub.docker.com/r/amazon/dynamodb-local/tags) | `http://127.0.0.1:18000` | `dynamodb` |
+| `cosmos` | [Cosmos DB for NoSQL Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux) | `http://localhost:8081` | `emulator` |
+| `oracle` | [Oracle NoSQL Community Edition](https://github.com/oracle/docker-images/tree/main/NoSQL), KVLite plus HTTP Proxy | `http://127.0.0.1:18081` | `oracle` |
+| `mongo` | [MongoDB Community 7.0.16](https://hub.docker.com/_/mongo), MongoDB protocol checks | `mongodb://127.0.0.1:27018/?directConnection=true` | `mongo` |
+| `all` or no argument | All four services | All four endpoints | The four features above |
+
+For the whole suite, use the following command.
+
+```sh
+bash scripts/test-local.sh
+```
+
+When starting one service, Compose leaves any previously started services running. Run `docker compose ps --all` to inspect them.
+
+## Use Compose directly
+
+If you already have a host development workflow, start the services you need. The following commands exercise two adapters on the same host.
+
+```sh
+docker compose up --detach --wait --wait-timeout 240 dynamodb mongo
+cargo test --locked --features dynamodb,mongo --test contract -- --include-ignored
+```
+
+For all four services without Bash, including from PowerShell, run these commands from the project root.
+
+```sh
+docker compose up --detach --wait --wait-timeout 240
+cargo test --locked --features dynamodb,emulator,oracle,mongo --test contract -- --include-ignored
+```
+
+Regular `cargo test` skips the service tests. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode and a direct MongoDB connection.
+
+## Inspect, stop and reset
+
+```sh
+docker compose ps --all
+docker compose logs --tail 80 oracle
+docker compose stop
+docker compose up --detach --wait --wait-timeout 240
+```
+
+Use `docker compose down` to remove the containers and project network. Use `docker compose down --volumes` only to discard the stack's disposable volumes as well. DynamoDB runs in memory and loses its data when stopped. The other databases can keep state across stop and start. No service promises persistence after container removal. Avoid sharing this stack with another checkout running concurrent tests on the same ports.
+
+## Diagnose startup
+
+| Symptom | What to check |
+|---|---|
+| Address in use | Free the loopback port before starting. Changes to a mapping also require matching changes in the Rust tests. |
+| DynamoDB returns HTTP 400 at the root | An unsigned GET is expected to return `MissingAuthenticationToken`. The health check verifies that response. Use the SDK for signed requests. |
+| Cosmos is still starting | Inspect `docker compose logs --tail 80 cosmos`. The health check polls the internal ready endpoint. Keep HTTP and disable binary encoding for this emulator. The Azure SDK can attempt automatic VM metadata discovery on startup. Use a development environment that permits the SDK or select other adapters. |
+| Oracle is unhealthy | Verify free disk space in Docker's Linux VM and inspect its logs. Readiness requires a listening proxy and a successful KVLite ping. The Rust client connects only to the proxy. |
+| MongoDB exits immediately | Inspect the container log for CPU or storage errors. MongoDB is a standalone instance. TencentDB routing, failover and authentication require separate tests. |
+| A service times out | Check the container logs and Docker resource allocation. Start one service to isolate the cause. Run the helper again after the service is healthy. |
+
+All image references in [compose.yaml](../compose.yaml) include immutable index digests. Tags are labels for maintainers. To update a version, verify the registry index and supported CPU platforms, replace its tag and digest together, then run the corresponding service contract before changing the recorded evidence. Never mount cloud credentials into this stack.

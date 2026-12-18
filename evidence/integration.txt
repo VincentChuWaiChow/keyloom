@@ -1,0 +1,17 @@
+    Finished `test` profile [unoptimized] target(s) in 0.26s
+     Running tests/contract.rs (temporary build path)
+
+running 4 tests
+probe ep-b689b7e1e2ee475eb3df5da920066638
+test mongo_contract ... ok
+probe ep-5e64cbcb01204cf997e872e8af50be00
+probe ep-e84b3e9e665a40b38b16b58c457bca62
+probe ep-ccab126c21be42429e3ff7ea3255b08d
+probe ep-e897c71bcbef462f9392a8ab7939114b
+probe ep-fb320c0166a841cf939f58dd6ca73e29
+test oracle_local_contract ... ok
+test aws::synthetic_contract ... ok
+test aws::native_contract ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 2.08s
+

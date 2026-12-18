@@ -1,0 +1,17 @@
+Native host run without Docker. DynamoDB Local, MongoDB and Oracle NoSQL CE.
+running 12 tests
+test corrupted_identity_does_not_escape_repository ... ok
+test memory_contract ... ok
+test reject_ambiguous_or_unbounded_keys ... ok
+test tournament_golden_keys ... ok
+test independent_events_spread_even_for_one_match ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test aws::cannot_overwrite_metadata ... ok
+test mongo_contract ... ok
+test skew_and_single_item_control ... ok
+test oracle_local_contract ... ok
+test aws::native_contract ... ok
+test aws::synthetic_contract ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.44s
+

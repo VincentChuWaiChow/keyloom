@@ -1,0 +1,365 @@
+#[path = "../examples/tournament/model.rs"]
+mod model;
+use keyloom::{
+    Backend, Error, Key, Memory, Repository, Result,
+    keys::{Shards, composite},
+};
+use model::{Index, Layout, Match, sample};
+
+mod support;
+use support::contract;
+
+#[tokio::test]
+async fn memory_contract() -> Result<()> {
+    contract(&Repository::new(Memory::default())).await
+}
+
+#[test]
+fn reject_ambiguous_or_unbounded_keys() {
+    for bad in ["", "a#b", "a/b", "x?", "x%23", "A B", &"X".repeat(129)] {
+        assert!(Key::new(bad, "ok").is_err());
+        assert!(composite(&[("A", bad)]).is_err());
+    }
+    assert!(composite(&[]).is_err());
+    assert!(Shards::new(0).is_err());
+    assert!(Shards::new(65).is_err());
+    assert!(Shards::new(4).unwrap().partition("valid", 4).is_err());
+}
+
+#[test]
+fn tournament_golden_keys() -> Result<()> {
+    let m = sample();
+    let index = Index {
+        layout: Layout::Synthetic,
+        shards: Shards::new(1)?,
+    };
+    let mut want = vec![
+        ("gsi1pk", "TOURNAMENT#WINTER2024#REGION#NA-EAST".to_owned()),
+        ("gsi1sk", "ROUND#SEMIFINALS#BRACKET#UPPER".to_owned()),
+    ];
+    assert_eq!(index.project(&m)?, want);
+    let sharded = Index {
+        shards: Shards::new(8)?,
+        ..index
+    };
+    want[0].1.push_str("#SHARD#05");
+    assert_eq!(sharded.project(&m)?, want);
+    let native = Index {
+        layout: Layout::Native,
+        ..sharded
+    };
+    assert_eq!(
+        native.project(&m)?,
+        vec![
+            ("tournamentId", "WINTER2024".into()),
+            ("region", "NA-EAST".into()),
+            ("bucket", "05".into()),
+            ("round", "SEMIFINALS".into()),
+            ("bracket", "UPPER".into())
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn every_write_belongs_to_exactly_one_read_partition() -> Result<()> {
+    let mut m = sample();
+    for n in [1, 3, 8, 64] {
+        for layout in [Layout::Native, Layout::Synthetic] {
+            let index = Index {
+                layout,
+                shards: Shards::new(n)?,
+            };
+            let paths = index.queries(&m.group)?;
+            assert_eq!(paths.len(), usize::from(n));
+            for i in 0..500 {
+                m.match_id = format!("M-{i}");
+                let dest = index.project(&m)?;
+                assert_eq!(paths.iter().filter(|p| **p == dest).count(), 1);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn skew_and_single_item_control() -> Result<()> {
+    let shards = Shards::new(8)?;
+    let mut counts = [0usize; 8];
+    let mut hot = [0usize; 8];
+    for i in 0..100_000 {
+        counts[usize::from(shards.bucket(&format!("M-{i}"))?)] += 1;
+        hot[usize::from(shards.bucket("M-1042")?)] += 1;
+    }
+    assert!(counts.iter().all(|&c| (11_875..=13_125).contains(&c)));
+    assert_eq!(hot[5], 100_000);
+    Ok(())
+}
+
+#[cfg(feature = "mongo")]
+#[tokio::test]
+#[ignore = "requires local MongoDB at 127.0.0.1:27018"]
+async fn mongo_contract() -> Result<()> {
+    let client = mongodb::Client::with_uri_str(
+        "mongodb://127.0.0.1:27018/?directConnection=true&serverSelectionTimeoutMS=3000",
+    )
+    .await
+    .map_err(Error::storage)?;
+    let collection = client
+        .database("keyloom_test")
+        .collection(&format!("test_{}", uuid::Uuid::new_v4().simple()));
+    let repo = Repository::new(keyloom::mongo::Mongo(collection.clone()));
+    let outcome = contract(&repo).await;
+    collection.drop().await.map_err(Error::storage)?;
+    outcome
+}
+
+#[cfg(feature = "dynamodb")]
+mod aws {
+    use super::*;
+    use aws_sdk_dynamodb::{
+        Client, Config,
+        config::{BehaviorVersion, Credentials, Region},
+        types::{
+            AttributeDefinition, BillingMode, GlobalSecondaryIndex, KeySchemaElement, KeyType,
+            Projection, ProjectionType, ScalarAttributeType,
+        },
+    };
+    use keyloom::Entity;
+    use keyloom::dynamodb::{Dynamo, base_key};
+    use std::collections::BTreeSet;
+    fn local_client() -> Client {
+        let config = Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .endpoint_url("http://127.0.0.1:18000")
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("local", "local", None, None, "local"))
+            .build();
+        Client::from_conf(config)
+    }
+    fn part(name: &str, kind: KeyType) -> KeySchemaElement {
+        KeySchemaElement::builder()
+            .attribute_name(name)
+            .key_type(kind)
+            .build()
+            .unwrap()
+    }
+    async fn exercise(layout: Layout, n: u8) -> Result<()> {
+        let client = local_client();
+        let table = format!("test_{}", uuid::Uuid::new_v4().simple());
+        let index = Index {
+            layout,
+            shards: Shards::new(n)?,
+        };
+        let (partition, sort) = match layout {
+            Layout::Synthetic => (vec!["gsi1pk"], vec!["gsi1sk"]),
+            Layout::Native => {
+                let mut pk = vec!["tournamentId", "region"];
+                if n > 1 {
+                    pk.push("bucket")
+                }
+                (pk, vec!["round", "bracket", "pk"])
+            }
+        };
+        let mut gsi = GlobalSecondaryIndex::builder()
+            .index_name("ByTournament")
+            .projection(
+                Projection::builder()
+                    .projection_type(ProjectionType::KeysOnly)
+                    .build(),
+            );
+        for name in &partition {
+            gsi = gsi.key_schema(part(name, KeyType::Hash))
+        }
+        for name in &sort {
+            gsi = gsi.key_schema(part(name, KeyType::Range))
+        }
+        let mut create = client
+            .create_table()
+            .table_name(&table)
+            .billing_mode(BillingMode::PayPerRequest)
+            .key_schema(part("pk", KeyType::Hash))
+            .key_schema(part("id", KeyType::Range))
+            .global_secondary_indexes(gsi.build().unwrap());
+        let mut attrs = BTreeSet::from(["pk", "id"]);
+        attrs.extend(partition);
+        attrs.extend(sort);
+        for name in attrs {
+            create = create.attribute_definitions(
+                AttributeDefinition::builder()
+                    .attribute_name(name)
+                    .attribute_type(ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            );
+        }
+        create.send().await.map_err(Error::storage)?;
+        let db = Dynamo::new(client.clone(), &table).with_projection(move |m| index.project(m));
+        let repo = Repository::new(db);
+        contract(&repo).await?;
+        let mut expected = BTreeSet::new();
+        for i in 0..21 {
+            let mut m = sample();
+            m.match_id = format!("M-{i}");
+            repo.create(&m).await?;
+            if i == 20 {
+                let mut item = repo.get(&m.key()?).await?.unwrap();
+                item.value.group.bracket = "LOWER".into();
+                repo.replace(&item).await?;
+            } else {
+                expected.insert(m.match_id);
+            }
+        }
+        // Force small pages. Drain every cursor on every shard, with one request in flight.
+        let mut found = BTreeSet::new();
+        for req in index.requests(repo.backend(), &sample().group)? {
+            let mut pages = req.into_paginator().page_size(2).send();
+            while let Some(page) = pages.next().await {
+                for row in page.map_err(Error::storage)?.items() {
+                    assert!(found.insert(base_key(row)?.partition().to_owned()));
+                }
+            }
+        }
+        assert_eq!(found, expected);
+        client
+            .delete_table()
+            .table_name(&table)
+            .send()
+            .await
+            .map_err(Error::storage)?;
+        Ok(())
+    }
+    #[tokio::test]
+    #[ignore = "requires DynamoDB Local at 127.0.0.1:18000"]
+    async fn synthetic_contract() -> Result<()> {
+        exercise(Layout::Synthetic, 1).await?;
+        exercise(Layout::Synthetic, 8).await
+    }
+    #[tokio::test]
+    #[ignore = "requires DynamoDB Local >=3.3.0 at 127.0.0.1:18000"]
+    async fn native_contract() -> Result<()> {
+        exercise(Layout::Native, 1).await?;
+        exercise(Layout::Native, 8).await
+    }
+    #[tokio::test]
+    async fn cannot_overwrite_metadata() {
+        let db = Dynamo::new(local_client(), "unused")
+            .with_projection(|_: &Match| Ok(vec![("pk", "other".into())]));
+        assert!(matches!(
+            Repository::new(db).create(&sample()).await,
+            Err(Error::InvalidKey)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn independent_events_spread_even_for_one_match() -> Result<()> {
+    let repo = Repository::new(Memory::default());
+    let shards = Shards::new(8)?;
+    let paths = shards.for_read("MATCH#M-1042")?;
+    let mut seen = std::collections::HashSet::new();
+    for n in 0..512 {
+        let event = model::ScoreEvent {
+            event_id: format!("E-{n}"),
+            match_id: "M-1042".into(),
+            delta: 1,
+        };
+        let path = event.by_match(shards)?[0].1.clone();
+        assert!(paths.contains(&path));
+        seen.insert(path);
+        repo.create(&event).await?;
+        assert!(matches!(repo.create(&event).await, Err(Error::Conflict)));
+    }
+    assert_eq!(seen.len(), 8);
+    Ok(())
+}
+
+#[tokio::test]
+async fn corrupted_identity_does_not_escape_repository() -> Result<()> {
+    let memory = Memory::default();
+    let wrong = Key::new("other", "MATCH")?;
+    memory.write(&wrong, &sample(), None).await?;
+    let repo = Repository::<Match, _>::new(memory);
+    assert!(matches!(repo.get(&wrong).await, Err(Error::KeyMismatch)));
+    Ok(())
+}
+
+#[cfg(feature = "oracle")]
+#[tokio::test]
+#[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
+async fn oracle_local_contract() -> Result<()> {
+    use oracle_nosql_rust_sdk::{HandleBuilder, HandleMode, TableRequest};
+    let handle = HandleBuilder::new()
+        .mode(HandleMode::Onprem)
+        .map_err(Error::storage)?
+        .endpoint("http://127.0.0.1:18081")
+        .map_err(Error::storage)?
+        .build()
+        .await
+        .map_err(Error::storage)?;
+    let table = format!("ep{}", uuid::Uuid::new_v4().simple());
+    let ddl = format!(
+        "CREATE TABLE {table} (pk STRING, id STRING, payload STRING, PRIMARY KEY (SHARD(pk), id))"
+    );
+    TableRequest::new(&table)
+        .statement(&ddl)
+        .execute(&handle)
+        .await
+        .map_err(Error::storage)?
+        .wait_for_completion_ms(&handle, 30000, 300)
+        .await
+        .map_err(Error::storage)?;
+    let repo = Repository::new(keyloom::oracle::Oracle {
+        handle,
+        table: table.clone(),
+    });
+    let result = contract(&repo).await;
+    let handle = &repo.backend().handle;
+    TableRequest::new(&table)
+        .statement(&format!("DROP TABLE {table}"))
+        .execute(handle)
+        .await
+        .map_err(Error::storage)?
+        .wait_for_completion_ms(handle, 30000, 300)
+        .await
+        .map_err(Error::storage)?;
+    result
+}
+
+#[cfg(feature = "emulator")]
+#[tokio::test]
+#[ignore = "requires Azure Cosmos DB Linux emulator vNext at localhost:8081"]
+async fn cosmos_local_contract() -> Result<()> {
+    use azure_data_cosmos::{
+        AccountEndpoint, AccountReference, CosmosClient, RoutingStrategy,
+        models::ContainerProperties, options::BinaryEncodingOptions,
+    };
+    let endpoint: AccountEndpoint = "http://localhost:8081".parse().map_err(Error::storage)?;
+    // Microsoft's public local emulator key. No cloud account is used.
+    let account=AccountReference::with_authentication_key(endpoint,azure_core::credentials::Secret::from(
+        "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==".to_owned()));
+    let client = CosmosClient::builder()
+        .with_binary_encoding_options(BinaryEncodingOptions::new().with_enabled(false))
+        .build(account, RoutingStrategy::ProximityTo("West US".into()))
+        .await
+        .map_err(Error::storage)?;
+    let name = format!("ep{}", uuid::Uuid::new_v4().simple());
+    client
+        .create_database(&name, None)
+        .await
+        .map_err(Error::storage)?;
+    let db = client.database_client(&name);
+    let result = async {
+        db.create_container(ContainerProperties::new("matches", "/pk".into()), None)
+            .await
+            .map_err(Error::storage)?;
+        let container = db
+            .container_client("matches", None)
+            .await
+            .map_err(Error::storage)?;
+        contract(&Repository::new(keyloom::cosmos::Cosmos(container))).await
+    }
+    .await;
+    db.delete(None).await.map_err(Error::storage)?;
+    result
+}

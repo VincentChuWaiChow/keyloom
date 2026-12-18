@@ -1,0 +1,55 @@
+{
+  "project": "Keyloom 0.1.0",
+  "input_archive_sha256": "b0754b93a857faaafbfe0e76a1618da828fb72587fb3b27041a77849c5ade26b",
+  "docker_compose_version": "5.8.1",
+  "compose_config": "PASS",
+  "verified_registry_image_indexes": {
+    "cosmos": "mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37",
+    "dynamodb": "amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86",
+    "mongo": "mongo:7.0.16@sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a",
+    "oracle": "ghcr.io/oracle/nosql:latest-ce@sha256:5b2033daafcc49de81e31a1a1d6d13f4751be49e157ebe867d6f30fcc4e93524"
+  },
+  "loopback_port_mapping_check": "PASS",
+  "bash_syntax": "PASS",
+  "wrapper_routing_and_failure_tests": "PASS using simulated Docker and Cargo commands",
+  "integration_tests_discovered_by_feature": {
+    "dynamodb": [
+      "aws::native_contract",
+      "aws::synthetic_contract"
+    ],
+    "oracle": [
+      "oracle_local_contract"
+    ],
+    "cosmos": [
+      "cosmos_local_contract"
+    ],
+    "mongo": [
+      "mongo_contract"
+    ],
+    "all": [
+      "aws::native_contract",
+      "aws::synthetic_contract",
+      "cosmos_local_contract",
+      "mongo_contract",
+      "oracle_local_contract"
+    ]
+  },
+  "docker_engine_execution": "NOT_RUN",
+  "reason": "No accessible Docker daemon",
+  "host_contract_tests_passed": [
+    "corrupted_identity_does_not_escape_repository",
+    "memory_contract",
+    "reject_ambiguous_or_unbounded_keys",
+    "tournament_golden_keys",
+    "independent_events_spread_even_for_one_match",
+    "every_write_belongs_to_exactly_one_read_partition",
+    "aws::cannot_overwrite_metadata",
+    "mongo_contract",
+    "skew_and_single_item_control",
+    "oracle_local_contract",
+    "aws::native_contract",
+    "aws::synthetic_contract"
+  ],
+  "cosmos_emulator_rerun": "NOT_RUN",
+  "managed_services": "NOT_RUN"
+}

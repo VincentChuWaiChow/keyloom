@@ -1,0 +1,3 @@
+   Compiling azure_data_cosmos v1.0.0
+   Compiling keyloom v0.1.0 (temporary build path)
+    Finished `dev` profile [unoptimized] target(s) in 5.00s
