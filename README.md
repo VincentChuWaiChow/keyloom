@@ -1,0 +1,168 @@
+# Keyloom
+
+A Rust crate for typed NoSQL entities, conditional writes and explicit index design. Enable only the database adapters your application uses.
+
+[Architecture decision](docs/Keyloom-ADR-0001.md) · [Specification](docs/Keyloom-Specification.md) · [Verification](VERIFICATION.md)
+
+## Local databases with Docker
+
+From the project root, start one backend and run its tests.
+
+```sh
+bash scripts/test-local.sh dynamodb
+```
+
+Use `cosmos`, `oracle` or `mongo` for another backend. Omit the argument to run all four. The helper leaves the stack running. Run `docker compose down` when finished. Use test data only.
+
+[Local development and PowerShell commands](docs/Local-Development.md) · [Compose decision](docs/Keyloom-ADR-0002.md) · [Service definitions](compose.yaml)
+
+## Run it
+
+Use stable Rust with Cargo and edition 2024 support. The locked dependencies were tested with Rust 1.100.1 on Linux. Enabling all features also needs a C compiler, CMake, pkg-config and OpenSSL development headers on this platform.
+
+```sh
+cargo run --locked --example tournament
+cargo test --locked
+cargo test --locked --all-features
+cargo clippy --locked --all-targets --all-features -- -D warnings
+```
+
+To consume it locally, put the extracted directory next to your app and add this dependency. Pick only the features you use.
+
+```toml
+[dependencies]
+keyloom = { path = "../keyloom", features = ["dynamodb"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+## Model an entity
+
+```rust
+use keyloom::{Entity, Key, Memory, Repository, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Match {
+    match_id: String,
+    score: u32,
+}
+
+impl Entity for Match {
+    fn key(&self) -> Result<Key> {
+        Key::new(&self.match_id, "MATCH")
+    }
+}
+
+async fn update() -> Result<()> {
+    let repo = Repository::<Match, _>::new(Memory::default());
+    let game = Match { match_id: "M-1042".into(), score: 0 };
+    repo.create(&game).await?;
+    if let Some(mut row) = repo.get(&game.key()?).await? {
+        row.value.score += 1;
+        repo.replace(&row).await?;
+    }
+    Ok(())
+}
+```
+
+An entity owns its immutable identity. A snapshot carries the original key and opaque concurrency token. Every create requires absence. Replace and delete require a current snapshot. A successful mutation consumes the validity of that token. Read again before another change. A rejected condition returns `Error::Conflict`. Decide whether to reapply the business change to a fresh value. A transport failure can leave the outcome unknown. Reconcile by stable operation ID before replaying a business action.
+
+The sample assumes globally unique match IDs within a collection. Key components are case-sensitive ASCII letters, digits, dash, underscore or dot, 1–128 bytes. Keep display names in the payload. Use a tenant-aware identity and enforce authorization in the service when IDs are tenant-local. Never route an entity using mutable region, round or bracket fields.
+
+## Select a backend
+
+Supply long-lived clients configured by the host for credentials, transport, timeouts and SDK retries. Use dedicated tables or collections. Full replacements discard fields outside this mapper's schema.
+
+| Feature and constructor | Required shape | Conditional writes | Verification |
+|---|---|---|---|
+| `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, JSON string `payload`, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
+| `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator on the pre-rename baseline |
+| `oracle` · `Oracle { handle, table }` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
+| `mongo` · `Mongo(collection)` | MongoDB Collection<Document>, `_id = pk#id`, nested BSON payload, string `rev` | Insert, then exact _id and revision filter | MongoDB 7.0.16 locally. TencentDB unverified |
+
+Import each constructor from its feature module under `keyloom`. The in-memory adapter uses a mutex and JSON and has no persistence. For Oracle NoSQL use a table such as
+
+```sql
+CREATE TABLE Matches (pk STRING, id STRING, payload STRING, PRIMARY KEY (SHARD(pk), id))
+```
+
+Use a single authoritative write region for this contract. DynamoDB point reads request strong consistency. Oracle requests absolute consistency. Cosmos and MongoDB inherit the client and deployment configuration. Validate the Cosmos container separately at startup because a missing resource can also return 404. Use acknowledged MongoDB writes and a primary read preference. For a sharded collection use _id as the shard key and verify uniqueness and routing. Confirm the target TencentDB version, topology, supported driver options, TLS and retry behavior before adopting it.
+
+Restrict cross-provider payloads to compatible Serde data, including finite numbers and integers within the target's exact range. Test real records for size, precision, schema evolution and round trips. This library has no automatic schema migration, global transaction, tenant policy, failover or universal query engine.
+
+## Model the tournament lookup
+
+The runnable example lives in `examples/tournament/`. The test in `tests/contract.rs` creates the tables, writes the records and reads every page. It uses one KEYS_ONLY GSI named `ByTournament`. Select one of these schemas. All key attributes are strings.
+
+| Layout | GSI partition attributes in order | GSI sort attributes in order |
+|---|---|---|
+| Native, one shard | tournamentId, region | round, bracket, pk |
+| Native, multiple shards | tournamentId, region, bucket | round, bracket, pk |
+| Synthetic | gsi1pk | gsi1sk |
+
+The native layout uses the base pk as a match ID tie-breaker. Use it for a new DynamoDB table where the tooling supports it. Supply equality for every partition component and use sort components from left to right. The synthetic layout gives your application a specific string representation. Equal synthetic sort keys are allowed on a GSI and ties have no guaranteed order. Add an immutable tie-breaker and adapt the query to a prefix if ordered results are required. Alphabetical round names do not represent the competition schedule.
+
+```text
+pk       M-1042
+id       MATCH
+gsi1pk   TOURNAMENT#WINTER2024#REGION#NA-EAST
+gsi1sk   ROUND#SEMIFINALS#BRACKET#UPPER
+```
+
+For eight shards the same match uses `TOURNAMENT#WINTER2024#REGION#NA-EAST#SHARD#05`. The native equivalent adds a separate bucket field containing `05`. The encoding is the first four SHA-256 bytes of the immutable ID interpreted as an unsigned big-endian integer modulo the shard count. Use the same configuration for readers and writers.
+
+In the tournament example, configure the adapter with your AWS SDK client and share one index definition for both directions.
+
+```rust
+use keyloom::{Repository, dynamodb::Dynamo, keys::Shards};
+use model::{Match, Index, Layout};
+let index = Index { layout: Layout::Native, shards: Shards::new(1)? };
+let db = Dynamo::new(client, "Matches").with_projection(move |m| index.project(m));
+let repo = Repository::<Match, _>::new(db);
+let requests = index.requests(repo.backend(), &game.group)?;
+```
+
+The projection copies the fields needed by the GSI into top-level attributes in the same conditional write. If existing items only have a JSON payload, adding a native GSI still requires materializing those fields. The GSI is eventually consistent. Use base keys from results to fetch current state when required. A fresh base read cannot recover a match missing from a lagging index.
+
+## Diagnose skew before changing the schema
+
+| Observation | Change to evaluate |
+|---|---|
+| Many distinct match IDs under one tournament and region | Start at one shard. If the GSI is hot, test calculated buckets by match ID. |
+| Repeated reads of one popular score | Cache or coalesce reads within the freshness budget. |
+| Repeated mutations of one score | Serialize authoritative updates, or store independent events if asynchronous aggregation is acceptable. |
+| Throttling across most keys | Check aggregate capacity, quotas, retry pressure and projected item sizes before increasing fan-out. |
+
+A KEYS_ONLY index excludes score. A score-only change with stable keys does not require rewriting projected score data. Model the GSI load using actual insertions, removals and changes to indexed keys or projections. Measure base and GSI throttling separately because an overloaded GSI can slow base writes.
+
+1. Replay representative peak traffic including bursts and uneven event sizes. Record per-key write units, hot IDs, conflicts, p95/p99 latency and cost per completed operation.
+2. Compare 1, 2, 4 and 8 shards using the same trace. Choose the smallest count meeting the agreed latency, error and cost budgets. The sample caps fan-out at 64 as an application guardrail. Logical buckets may share physical partitions.
+3. Each group lookup now needs one query stream per bucket, including empty buckets. Use bounded concurrency and deadlines. Track each continuation key. For globally ordered pages, merge streams with a stable tie-breaker and preserve unread rows. The test drains each stream sequentially. Never return partial data as a complete bracket after a failed shard.
+4. Treat a change of shard count, key encoding or layout as a migration. Add a versioned index and new attributes, dual-write both, conditionally backfill, compare results after propagation, then switch reads. Keep the old path available through the rollback window.
+
+### What the routing test measured
+
+With 100,000 distinct IDs in one tournament-region, eight logical shards received 12,370–12,639 IDs each. All 100,000 attempts for M-1042 mapped to shard 05. These are deterministic routing counts. They measure no cloud throughput, latency or cost.
+
+For the single hot match case, `ScoreEvent` uses globally unique event IDs as base partitions. Its separate match index buckets by event ID. Use create-only writes, reuse the same event ID on retries and compare payloads after duplicates. The test covers 512 distinct events and rejects repeat creates. A production event stream still needs replay-safe aggregation, reconciliation, ordering rules for noncommutative changes and a freshness objective. Updating the same total synchronously on every event would reintroduce the bottleneck.
+
+## Reproduce the integration checks
+
+The [Docker setup](docs/Local-Development.md) starts the required services. For a manual run, follow the instructions below.
+
+Start the four disposable local services listed in [the verification record](VERIFICATION.md). The tests use local endpoints, fake AWS credentials, unique temporary tables and collections, and cleanup on success. They require no cloud account.
+
+```sh
+cargo test --locked --all-features --test contract -- --ignored
+```
+
+The test suite exercises duplicate creates, concurrent writers, stale deletes, immutable keys, delete and recreate, invalid components, projection collisions, shard coverage and GSI pagination. It tests both layouts at 1 and 8 shards and moves one match to a different bracket. The same generic contract can be called with a new repository for another backend. Use an isolated test dataset and read-your-writes settings.
+
+Before production, run that contract on every actual target, including failover, timeouts after commit, stale reads, permission errors and throttling. Validate backup restoration and schema rollback. Instrument SDK errors and consumed capacity without logging raw entities, credentials or sensitive keys. Test each deployment against an explicit workload and service-level objective.
+
+## References
+
+- AWS [multi-attribute GSI keys](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.DesignPattern.MultiAttributeKeys.html), [GSI write sharding](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-indexes-gsi-sharding.html), [back pressure](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gsi-throttling.html) and [DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.DownloadingAndRunning.html).
+- Microsoft [optimistic concurrency](https://learn.microsoft.com/en-us/azure/cosmos-db/database-transactions-optimistic-concurrency) and [Rust SDK](https://github.com/Azure/azure-sdk-for-rust).
+- Oracle [Rust SDK](https://github.com/oracle/nosql-rust-sdk) and [conditional PutRequest](https://docs.rs/oracle-nosql-rust-sdk/0.1.5/oracle_nosql_rust_sdk/struct.PutRequest.html).
+- MongoDB [single-document atomicity](https://www.mongodb.com/docs/manual/core/write-operations-atomicity/) and [Rust driver](https://github.com/mongodb/mongo-rust-driver). Tencent Cloud [TencentDB for MongoDB](https://www.tencentcloud.com/products/mongodb).

@@ -1,0 +1,53 @@
+# Disposable local backends. Rust runs on the host. No cloud credentials required.
+name: keyloom
+
+x-health: &health
+  interval: 10s
+  timeout: 8s
+  start_period: 25s
+  retries: 12
+
+services:
+  dynamodb:
+    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb", "-disableTelemetry"]
+    ports: ["127.0.0.1:18000:8000"]
+    healthcheck:
+      <<: *health
+      # An unsigned request must reach DynamoDB's authentication handler.
+      test: ["CMD-SHELL", "curl -sS --max-time 4 http://127.0.0.1:8000/ | grep -q MissingAuthenticationToken"]
+
+  cosmos:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37
+    environment:
+      PROTOCOL: http
+      ENABLE_EXPLORER: "false"
+      ENABLE_TELEMETRY: "false"
+    ports: ["127.0.0.1:8081:8081"]
+    shm_size: 1gb
+    healthcheck:
+      <<: *health
+      start_period: 75s
+      test: ["CMD", "curl", "-fsS", "--max-time", "5", "http://127.0.0.1:8080/ready"]
+
+  oracle:
+    image: ghcr.io/oracle/nosql:latest-ce@sha256:5b2033daafcc49de81e31a1a1d6d13f4751be49e157ebe867d6f30fcc4e93524
+    hostname: kvlite
+    environment:
+      KV_PROXY_PORT: "8080"
+      KV_STORAGESIZE: "2"
+    ports: ["127.0.0.1:18081:8080"]
+    healthcheck:
+      <<: *health
+      start_period: 60s
+      # The proxy is started by the vendor entrypoint after KVLite responds.
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8080 && java -Xmx64m -jar lib/kvstore.jar ping -host kvlite -port 5000 >/dev/null"]
+
+  mongo:
+    image: mongo:7.0.16@sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a
+    ports: ["127.0.0.1:27018:27017"]
+    environment:
+      MONGOSH_DISABLE_TELEMETRY: "1"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "mongosh", "--quiet", "--host", "127.0.0.1", "--eval", "quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)"]

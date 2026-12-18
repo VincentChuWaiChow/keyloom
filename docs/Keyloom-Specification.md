@@ -1,0 +1,158 @@
+# Keyloom · Implementation specification
+
+**Version 0.1.0 · 18 December 2026 · Rust edition 2024 · Experimental**
+
+This document defines the repository contract, the reference DynamoDB access path and the checks required to qualify an adapter. ADR-0001 explains the architecture. The verification record reports which checks ran for this build.
+
+## 1. Scope and ownership
+
+Applications use one typed interface to create, retrieve, replace and delete a single entity. An adapter executes the operation against one configured database. A successful call applies to that database alone.
+
+| Layer | Responsibility |
+|---|---|
+| Application | Authorization, tenant isolation, immutable identity, query design, retries, deadlines and reconciliation |
+| `keyloom` | Key validation, snapshot identity checks, typed repository, deterministic key helpers |
+| Backend | Encoding, atomic conditional mutations, read options and error translation |
+| Deployment | Credentials, network access, tables, indexes, capacity, backups and migrations |
+
+An installation must use one authoritative writer region for the tested contract. Concurrent clients within that region are supported. The host must configure acknowledged writes and read-your-writes behavior when running the contract tests.
+
+The crate has no query language, cross-cloud transaction, automatic index provisioning, background migration, live repartitioning or failover controller. Derive macros, a `Keyloom::builder()` facade and separately published provider crates are future design options. Version 0.1.0 uses an explicit trait implementation and a single crate.
+
+## 2. Public Rust contract
+
+**KL-01 · Packaging.** Both the Cargo package and Rust import are `keyloom`. The default feature set includes the memory backend and key helpers with no cloud SDK. Enable `dynamodb`, `cosmos`, `oracle` or `mongo` as required. The `emulator` feature adds Cosmos test support. The `managed` feature builds all adapters for the opt-in verification example. Publishing is disabled.
+
+**KL-02 · Identity.** An entity implements `Serialize + DeserializeOwned + Send + Sync` and returns `Result<Key>` from `key(&self)`. The key is the ordered pair `(partition, id)`. Each component must contain 1–128 bytes from `A-Z a-z 0-9 . _ -`. Values are case-sensitive. Empty values, spaces, delimiter characters and non-ASCII bytes fail with `InvalidKey`. Display names belong in the payload. Tenant-local identifiers must include an unambiguous scope or use separately authorized storage.
+
+**KL-03 · Repository.** Construct `Repository::<T, _>::new(backend)`. All four operations are asynchronous. A snapshot exposes its value for editing and keeps the source key and version private.
+
+| Method | Input and precondition | Success | Rejection |
+|---|---|---|---|
+| `create(&value)` | Valid key, record absent | `Ok(())` | Duplicate insert returns `Conflict` |
+| `get(&key)` | Valid key | `Ok(None)` when absent, otherwise `Ok(Some(snapshot))` | A valid but different decoded key returns `KeyMismatch` |
+| `replace(&snapshot)` | Same key, record exists and version matches | Full replacement with a new version | Changed identity fails locally. Stale or missing record returns `Conflict` |
+| `delete(&snapshot)` | Same key, record exists and version matches | Removes exactly that version | Changed identity fails locally. Stale or missing record returns `Conflict` |
+
+**KL-04 · Concurrency.** `Backend<T>` provides `read`, `write` and `remove`. A write with no expected version means insert only. A write with an expected version means compare and replace. Removal always requires a version. An adapter must check and mutate in a single atomic operation. It must never implement this contract with an existence check followed by an unconditional write.
+
+After success, reload before mutating again. A deleted and recreated record must reject the old snapshot even if its payload is identical. One snapshot must stay with its originating collection and account. The type system does not bind it to a particular client instance.
+
+### Minimal use
+
+```rust
+use keyloom::{Entity, Key, Memory, Repository, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Match {
+    match_id: String,
+    score: u32,
+}
+
+impl Entity for Match {
+    fn key(&self) -> Result<Key> {
+        Key::new(&self.match_id, "MATCH")
+    }
+}
+
+async fn demonstrate() -> Result<()> {
+    let repo = Repository::<Match, _>::new(Memory::default());
+    let game = Match { match_id: "M-1042".into(), score: 0 };
+    let key = game.key()?;
+    repo.create(&game).await?;
+    let mut row = repo.get(&key).await?.expect("fixture exists");
+    row.value.score = 1;
+    repo.replace(&row).await?;
+    let current = repo.get(&key).await?.expect("updated fixture exists");
+    assert_eq!(current.value.score, 1);
+    repo.delete(&current).await?;
+    assert!(repo.get(&key).await?.is_none());
+    Ok(())
+}
+```
+
+The example uses assertions for an isolated fixture. Application code must decide how to handle an absent record, a conflict or a failed request.
+
+## 3. Storage and failure semantics
+
+**KL-05 · Adapter mapping.** Preserve both key components and the entity payload. Applications own schema evolution. An old reader performing a full replacement can drop newer fields. Use dedicated collections and test compatibility before deploying mixed versions.
+
+| Backend | Physical representation | Version guard | Read behavior |
+|---|---|---|---|
+| Memory | Key pair, JSON string | Fresh UUID under one mutex | Process-local |
+| DynamoDB | String `pk` and `id`, JSON string `payload`, optional index attributes | Absence check on create, UUID `rev` equality on replace and delete | Strong point read, eventual GSI |
+| Azure Cosmos DB for NoSQL | `/pk` partition path, string `id`, nested `payload` | Create item, then ETag with If-Match | Client and account policy |
+| Oracle NoSQL | String columns `pk`, `id`, `payload`. Primary key `(SHARD(pk), id)` | `if_absent` then native row version | Absolute consistency requested |
+| MongoDB protocol | `_id = partition#id`, BSON `payload`, UUID `rev` | Insert, then filter on both `_id` and `rev` | Client and deployment policy |
+
+A candidate TencentDB deployment uses the MongoDB adapter. Check its server version, topology, TLS, shard key, unique constraints and write concern against the real endpoint. Matching a local MongoDB test is insufficient evidence for TencentDB.
+
+**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed.
+
+Do not retry a business mutation blindly after a timeout. Read back using a stable operation ID where the domain supplies one. Reconcile before applying another change. For Cosmos, check container existence and permissions independently because the adapter maps point-read HTTP 404 to absence. The host must redact provider diagnostics, tokens, credentials and sensitive keys.
+
+## 4. Tournament reference access path
+
+**KL-07 · Primary and secondary identities.** The sample assumes a globally unique match ID. Read the current score by base key. Find the upper semifinals with a separate `ByTournament` KEYS_ONLY GSI. Changing a bracket must leave the base key unchanged. A GSI response identifies records and may lag current state.
+
+| Layout | Partition fields in order | Sort fields in order |
+|---|---|---|
+| Base table | `pk = M-1042` | `id = MATCH` |
+| Native | `tournamentId`, `region`, optional `bucket` | `round`, `bracket`, `pk` |
+| Synthetic | `gsi1pk` | `gsi1sk` |
+
+For the native index, the request constrains every partition field plus round and bracket. The trailing `pk` orders tied matches. The sample uses equality on both synthetic attributes. Synthetic ties have no guaranteed order. Round names carry no chronological ordering guarantee.
+
+**KL-08 · Key encoding.** `keys::composite` accepts a nonempty ordered list of validated label/value pairs. Join the fields with literal `#`. Reject a composite over 1,024 bytes. `Shards::partition` separately validates a nonempty base of at most 1,024 bytes before appending an optional suffix. Pass a canonical base from `composite`. The suffix is outside the base length limit.
+
+| Golden vector for M-1042 | Expected value |
+|---|---|
+| One bucket | `TOURNAMENT#WINTER2024#REGION#NA-EAST` |
+| Eight buckets | `TOURNAMENT#WINTER2024#REGION#NA-EAST#SHARD#05` |
+| Sort key for both | `ROUND#SEMIFINALS#BRACKET#UPPER` |
+| Native bucket at eight | String `05` |
+
+**KL-09 · Routing.** `Shards::new(N)` must reject counts outside 1–64. Hash the original immutable ID bytes with SHA-256, interpret digest bytes 0 through 3 as a big-endian unsigned 32-bit integer and reduce modulo N. Use two decimal digits for a bucket. Omit the bucket field or suffix when N equals one. Readers and writers must use the same count, encoding, ID and schema version. Each write must match exactly one of the N group queries.
+
+**KL-10 · Queries.** The application supplies the projection via `Dynamo::with_projection`. Projected names and values must be nonempty. Reject duplicate names and collisions with `pk`, `id`, `rev` or `payload`. The example generates one SDK query builder per bucket. Callers must exhaust each cursor to claim a complete result. A failed shard must surface an error or an explicitly incomplete response. The example provides no global cursor, sorted merge or snapshot across pages.
+
+## 5. Hot partitions and change control
+
+**KL-11 · Distinguish group skew from item contention.** Begin with N equal to one. Measure table and index throttling separately. Use actual event frequencies, item sizes, conflict rates, read cost and tail latency. Compare increasing bucket counts under the same trace and choose the smallest that meets the application's cost and latency limits. The count is a persistent schema choice. No background process alters it.
+
+For 100,000 IDs `M-0` through `M-99999` at N equal to eight, the deterministic regression test requires every bucket to contain 11,875–13,125 IDs. For 100,000 repetitions of `M-1042`, all route to bucket 05. This verifies routing only. Logical buckets can share physical partitions.
+
+The optional `ScoreEvent` example partitions by unique event ID and projects a match index bucket based on that event ID. Producers must reuse the ID on retry and resolve duplicate payloads. Aggregation, ordering and reconciliation remain application responsibilities. Never treat an asynchronous total as instantly authoritative.
+
+For a layout or shard-count migration, follow the parallel index and rollback procedure in ADR-0001. The Keyloom rename alone requires no stored-data changes.
+
+## 6. Acceptance and extension
+
+| Requirement | Evidence or acceptance check |
+|---|---|
+| KL-01 | Build with no features and with all features. Compile the managed example and run the tournament example. |
+| KL-02 | `reject_ambiguous_or_unbounded_keys` and `corrupted_identity_does_not_escape_repository` |
+| KL-03–05 | Shared test in `tests/support/mod.rs` against each selected adapter. Exactly one writer wins each race. Stale snapshots fail after deletion and recreation. |
+| KL-06 | Exercise denied access, invalid payloads and ambiguous timeouts in an isolated environment. These remain deployment checks. |
+| KL-07–08 | `tournament_golden_keys` and `aws::cannot_overwrite_metadata` |
+| KL-09 | `every_write_belongs_to_exactly_one_read_partition` for N equal to 1, 3, 8 and 64 |
+| KL-10 | `aws::native_contract` and `aws::synthetic_contract` query 21 matches after one moves to another bracket. Expect exactly 20 distinct matches with two results per page. |
+| KL-11 | `skew_and_single_item_control` and `independent_events_spread_even_for_one_match`. Replay real traffic separately before selecting a production count. |
+
+A new backend must specify its physical key mapping, version lifecycle, error mapping and consistency assumptions. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
+
+## 7. Local development contract
+
+**KL-12 · Reproducible service setup.** The project must support each database separately and all four together using the Compose file in the repository root. Every service must have a digest-pinned image, a readiness check and exactly one published loopback port. The local runner must use only the selected database features and must return a failing exit status on invalid arguments, a readiness timeout or a failed test. It must never invoke the managed verification example or use cloud credentials.
+
+| Acceptance case | Expected result |
+|---|---|
+| `docker compose config --quiet` | Compose parses the file without starting a service. |
+| Run the helper with `dynamodb` on a clean stack | Only DynamoDB starts. Both GSI layout tests execute. |
+| Run with `cosmos`, `oracle` or `mongo` individually | The selected adapter's integration test runs alongside its in-process checks. |
+| Run without arguments | Four healthy services, eight in-process checks and five service tests. No ignored tests in the contract target. |
+| Select `managed` or pass two arguments | Exit with status 2 before contacting Docker or Cargo. |
+| Fail startup | Display the service status and exit before testing. |
+
+The [local development guide](Local-Development.md) defines the endpoints and operating commands. [ADR-0002](Keyloom-ADR-0002.md) explains the deployment choice. The [verification record](../VERIFICATION.md) distinguishes expected behavior from completed checks.

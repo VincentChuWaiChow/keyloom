@@ -1,0 +1,9 @@
+Match key Key { partition: "M-1042", id: "MATCH" }, score updated
+[("gsi1pk", "TOURNAMENT#WINTER2024#REGION#NA-EAST"), ("gsi1sk", "ROUND#SEMIFINALS#BRACKET#UPPER")] | 1 query stream(s)
+[("gsi1pk", "TOURNAMENT#WINTER2024#REGION#NA-EAST#SHARD#05"), ("gsi1sk", "ROUND#SEMIFINALS#BRACKET#UPPER")] | 8 query stream(s)
+[("tournamentId", "WINTER2024"), ("region", "NA-EAST"), ("round", "SEMIFINALS"), ("bracket", "UPPER")] | 1 query stream(s)
+[("tournamentId", "WINTER2024"), ("region", "NA-EAST"), ("bucket", "05"), ("round", "SEMIFINALS"), ("bracket", "UPPER")] | 8 query stream(s)
+ 1 shards | distinct matches [100000] | one match [100000]
+ 4 shards | distinct matches [25009, 25004, 24816, 25171] | one match [0, 100000, 0, 0]
+ 8 shards | distinct matches [12639, 12486, 12427, 12537, 12370, 12518, 12389, 12634] | one match [0, 0, 0, 0, 0, 100000, 0, 0]
+16 shards | distinct matches [6335, 6217, 6241, 6256, 6207, 6206, 6251, 6369, 6304, 6269, 6186, 6281, 6163, 6312, 6138, 6265] | one match [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100000, 0, 0]

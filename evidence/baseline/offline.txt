@@ -1,0 +1,33 @@
+   Compiling entity-port v0.1.0 (temporary build path)
+    Finished `test` profile [unoptimized] target(s) in 4.09s
+     Running unittests src/lib.rs (../../entity-port/target/debug/build/entity-port/b4da55374550c153/out/entity_port-b4da55374550c153)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/contract.rs (../../entity-port/target/debug/build/entity-port/7c2ddd009d3a730f/out/contract-7c2ddd009d3a730f)
+
+running 13 tests
+test aws::native_contract ... ignored, requires DynamoDB Local >=3.3.0 at 127.0.0.1:18000
+test aws::synthetic_contract ... ignored, requires DynamoDB Local at 127.0.0.1:18000
+test cosmos_local_contract ... ignored, requires Azure Cosmos DB Linux emulator vNext at localhost:8081
+test mongo_contract ... ignored, requires local MongoDB at 127.0.0.1:27018
+test oracle_local_contract ... ignored, requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081
+test reject_ambiguous_or_unbounded_keys ... ok
+test corrupted_identity_does_not_escape_repository ... ok
+test memory_contract ... ok
+test tournament_golden_keys ... ok
+test independent_events_spread_even_for_one_match ... ok
+test aws::cannot_overwrite_metadata ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test skew_and_single_item_control ... ok
+
+test result: ok. 8 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+   Doc-tests entity_port
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
