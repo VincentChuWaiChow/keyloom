@@ -1,4 +1,9 @@
-# Keyloom
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/keyloom-logo-dark.svg">
+    <img alt="Keyloom" src="assets/brand/keyloom-logo.svg" width="360">
+  </picture>
+</h1>
 
 A Rust crate for typed NoSQL entities, conditional writes and explicit index design. Enable only the database adapters your application uses.
 
