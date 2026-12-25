@@ -114,9 +114,9 @@ async fn play(repo: Repository<Match, Memory>, goal_id: String) -> Result<()> {
 }
 ```
 
-Unlike Eloquent, no write replaces a change that it has not seen. `save` returns `Error::Conflict` if another client wrote first. `first_or_create` and `update_or_create` read again and retry, up to eight times, and then return `Error::Conflict`.
+Unlike Eloquent, no write replaces a change that it has not seen. `save` returns `Error::Conflict` if another client wrote first. `first_or_create` and `update_or_create` read again and retry. After eight attempts in total they return `Error::Conflict`.
 
-`update_or_create` runs the change again after a lost race, so the change must only edit the entity it gets. After `Error::Storage` or a timeout around the call, the write may be stored, and calling again can count twice. The method documentation lists the two cases in which Cosmos DB or a service with the MongoDB protocol can apply a change twice within one call. [KL-13](docs/Keyloom-Specification.md) has the exact rules, and the [feature list](.kiro/specs/eloquent-style-methods/requirements.md#eloquent-feature-list) says which other Eloquent features fit.
+`update_or_create` can run the change again after a lost race, so the change must only edit the entity it gets. After `Error::Storage` or a timeout around the call, the write may be stored, and calling again can count twice. The method documentation lists the two cases in which Cosmos DB or a service with the MongoDB protocol can apply a change twice within one call. [KL-13](docs/Keyloom-Specification.md) has the exact rules, and the [feature list](.kiro/specs/eloquent-style-methods/requirements.md#eloquent-feature-list) says which other Eloquent features fit.
 
 ## Select a backend
 

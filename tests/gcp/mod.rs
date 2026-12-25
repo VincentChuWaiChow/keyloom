@@ -312,6 +312,19 @@ mod firestore {
             };
             assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
         }
+        // After any other code the commit may be stored. Here a second request would succeed.
+        for statuses in &[
+            ["1", "0"],
+            ["2", "0"],
+            ["4", "0"],
+            ["8", "0"],
+            ["13", "0"],
+            ["14", "0"],
+        ] {
+            let repo = answering(vec![stored()], statuses).await;
+            let outcome = repo.create(&row.value).await;
+            assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
+        }
         Ok(())
     }
     /// The commit time is not the version of the document, so it must not take its place.

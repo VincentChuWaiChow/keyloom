@@ -90,7 +90,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 `first_or_create` and `update_or_create` work in rounds of one read and at most one conditional write. Only a `Conflict` from the write starts another round. After eight rounds they return `Conflict`. Any other error ends the call at once. They do not wait between rounds. SDK retries and the resends of the Firestore adapter come on top of this limit.
 
-`change` runs once in a call that loses no race, and again after a lost race. It must only edit the entity it gets. If it changes the key, the call returns the error of KL-02 or KL-06 and writes nothing.
+`change` runs on every stored record that the call reads, and at most once on `new`. A call that loses no race runs it once. It must only edit the entity it gets. If it changes the key, the call returns the error of KL-02 or KL-06 and writes nothing.
 
 | Limit | Consequence |
 |---|---|
@@ -119,7 +119,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 A candidate TencentDB deployment uses the MongoDB adapter. Check its server version, topology, TLS, shard key, unique constraints and write concern against the real endpoint. Matching a local MongoDB test is insufficient evidence for TencentDB.
 
-**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed, or that a method of KL-13 lost eight rounds. `NotFound` comes only from `first_or_fail`. A stored write whose response has no version returns `Storage`. `Error` is `non_exhaustive`. The DynamoDB and Cosmos SDKs can resend a mutation after an attempt without a definite answer. When a later attempt is then rejected, both adapters return `Storage`, because the earlier attempt may have committed. The Cosmos driver 1.0.0 hides the earlier attempt if a partition split, merge or migration interrupts its retries. A `Conflict` can then still be the caller's own write.
+**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed, that an unsaved snapshot was passed to `replace` or `delete`, or that a method of KL-13 lost eight rounds. `NotFound` comes only from `first_or_fail`. A stored write whose response has no version returns `Storage`. `Error` is `non_exhaustive`. The DynamoDB and Cosmos SDKs can resend a mutation after an attempt without a definite answer. When a later attempt is then rejected, both adapters return `Storage`, because the earlier attempt may have committed. The Cosmos driver 1.0.0 hides the earlier attempt if a partition split, merge or migration interrupts its retries. A `Conflict` can then still be the caller's own write.
 
 If the caller drops a call, for example through a timeout around it, the outcome is unknown too.
 

@@ -171,6 +171,8 @@ impl<T: Entity, B: Backend<T>> Repository<T, B> {
     }
 
     /// Like [`get`](Self::get), but a missing record is [`Error::NotFound`].
+    ///
+    /// A missing Cosmos DB container or Bigtable column family can look like a missing record.
     pub async fn first_or_fail(&self, key: &Key) -> Result<Snapshot<T, B::Version>> {
         self.get(key).await?.ok_or(Error::NotFound)
     }
@@ -225,8 +227,9 @@ impl<T: Entity, B: Backend<T>> Repository<T, B> {
     ///
     /// # The change can run more than once
     ///
-    /// It runs again after each lost round, so it must only edit the entity it gets. A closure that
-    /// moves out of a captured variable or assigns to one does not compile:
+    /// It runs on every stored record that this call reads, and at most once on `new`. So it must
+    /// only edit the entity it gets. A closure that moves out of a captured variable or assigns to
+    /// one does not compile:
     ///
     /// ```compile_fail,E0594
     /// # use keyloom::*;
@@ -249,6 +252,9 @@ impl<T: Entity, B: Backend<T>> Repository<T, B> {
     /// - Cosmos DB, when a partition split, merge or migration interrupts the driver's own retries.
     /// - A service with the MongoDB protocol that offers retryable writes but does not recognise the
     ///   repeat. Set `retryWrites=false` for such a service.
+    ///
+    /// The MongoDB driver advises against dropping its calls. Spawn this call and put the timeout on
+    /// the task. The call then keeps running, and the outcome is unknown until the task ends.
     ///
     /// So let a change that must happen once recognise its own earlier run:
     ///
@@ -280,6 +286,9 @@ impl<T: Entity, B: Backend<T>> Repository<T, B> {
     /// If another client deletes the record between the read and the write, this inserts it again.
     /// The DynamoDB and Cosmos DB SDKs can also repeat an insert whose answer was lost, and so
     /// restore a record that was deleted in the meantime.
+    ///
+    /// The database must return its latest writes to a read. Stale reads use up the rounds, and the
+    /// result is then [`Error::Conflict`], never a lost update.
     pub async fn update_or_create(
         &self,
         new: T,
