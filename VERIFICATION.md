@@ -75,7 +75,7 @@ CI starts no database and contacts no managed service. The integration results i
 
 ## How to interpret the evidence
 
-The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The new root checksum manifest covers this bundle. The source modules under `src/` match the input byte for byte. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.
+The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. The source modules under `src/` match the input byte for byte. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.
 
 Input verification archive SHA-256 is `6635e97c9c53017b0e816ff7e55be3f2e76d0774dff042a0eeb7766b3b0d2006`. The new [results](evidence/results.json) distinguish the fresh run from historical evidence. Paths to temporary build directories have been removed from the new logs.
 

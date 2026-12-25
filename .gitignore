@@ -16,6 +16,10 @@ target/
 # Contains mutation testing data
 **/mutants.out*/
 
+# Release output of scripts/release-checksums.sh. Never commit it. The leading slash keeps
+# evidence/baseline/SHA256SUMS tracked.
+/SHA256SUMS
+
 # Local environment and secrets
 .env
 .env.*
