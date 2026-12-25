@@ -18,7 +18,7 @@ services:
       test: ["CMD-SHELL", "curl -sS --max-time 4 http://127.0.0.1:8000/ | grep -q MissingAuthenticationToken"]
 
   cosmos:
-    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37
     environment:
       PROTOCOL: http
       ENABLE_EXPLORER: "false"
