@@ -5,6 +5,8 @@
 # `sha256sum --check SHA256SUMS`. Do not commit it. Pull requests whose own changes merge
 # cleanly would conflict in it whenever they touch the same file or neighbouring ones.
 set -euo pipefail
+# With CDPATH exported, cd can print a path into the output or enter another directory.
+unset CDPATH
 cd "$(dirname -- "$0")/.."
 
 if (( $# != 1 )); then echo "Usage: bash scripts/release-checksums.sh <tag-or-commit>" >&2; exit 2; fi
