@@ -2,7 +2,7 @@
 
 18 December 2026 · Docker acceptance added 25 December 2026 · Rust 1.100.1 · Linux x86-64
 
-**All 13 contract tests passed against the four Docker services on 25 December 2026, with none ignored.** The earlier host run on 18 December passed 12 of 13 and omitted Cosmos. The Rust example in the specification also passed as a separate, temporary smoke test. Formatting, Clippy with warnings denied, and a byte comparison of the tournament output passed. No managed service was tested.
+**All 20 contract tests passed against the six Docker services on 25 December 2026, with none ignored.** See [Provider layout and Google Cloud](#provider-layout-and-google-cloud). An earlier run that day, before Google Cloud was added, passed all 13 on four services. The host run on 18 December passed 12 of 13 and omitted Cosmos. The Rust example in the specification also passed as a separate, temporary smoke test. Formatting, Clippy with warnings denied, and a byte comparison of the tournament output passed. No managed service was tested.
 
 The table below records the 18 December host run, without Docker.
 
@@ -39,6 +39,27 @@ The tests hold no cloud credentials and every database endpoint is a loopback ad
 ### Floci
 
 [Floci](https://floci.io) provides independent reimplementations of cloud APIs. `scripts/test-local.sh floci` runs the DynamoDB, Cosmos, Firestore and Oracle contracts against the images in [compose.floci.yaml](compose.floci.yaml). Oracle uses the SDK's Cloudsim mode there, because Floci emulates the cloud API and the vendor container serves the on-premises one. Floci has no Tencent equivalent and does not implement Bigtable data calls, so MongoDB and Bigtable have no Floci run. A Floci pass is a second opinion on the adapter's request handling. It is weaker evidence than the vendor's own image and is no evidence for the managed service.
+
+## Provider layout and Google Cloud
+
+[Run 51822992510](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510) on 25 December 2026 repeated the Docker acceptance run for commit `2efa0aa`, after the adapters moved to provider modules and Firestore and Bigtable were added. It used the same kind of runner and rustc 1.100.1. The Compose files at that commit pin every image by digest.
+
+| Helper argument | Contract test result | Healthy services | Evidence |
+|---|---|---|---|
+| `dynamodb` | 11 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037196) |
+| `cosmos` | 9 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037202) |
+| `firestore` | 11 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214036910) |
+| `bigtable` | 11 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037185) |
+| `oracle` | 9 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037172) |
+| `mongo` | 9 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037119) |
+| none, all six together | 20 passed, 0 failed, 0 ignored | 6 of 6 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037311) |
+| `floci` | 16 passed, 0 failed, 0 ignored | 4 of 4 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037219) |
+
+Eleven of the 20 tests need no database, and nine are integration tests. Firestore and Bigtable ran on Google's own emulators from `google-cloud-cli:596.0.2-emulators`. Firestore also ran on Floci 0.16.0.
+
+The [CI run](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992533) for the same commit passed. It lints each of the nine features that enable part of an SDK alone.
+
+No managed Google Cloud service was contacted. The Bigtable emulator ignores app profiles. Neither emulator reproduces permissions, quotas, production contention or failover. Two cases that no emulator produces were tested against a small server inside the test: a Bigtable row split over several messages, and a Firestore failure that uses the code of a stale token. Which code managed Firestore returns when a guarded document is missing is unknown. The adapter accepts both candidates.
 
 ## Docker development bundle
 

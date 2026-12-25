@@ -245,7 +245,7 @@ mod firestore {
         }
         Ok(())
     }
-    /// An unavailable encryption key gives the same code as a stale token.
+    /// An unavailable encryption key or a missing database gives the same codes as a stale token.
     #[tokio::test]
     async fn firestore_failure_is_not_a_conflict() -> Result<()> {
         let game = sample();
@@ -262,10 +262,13 @@ mod firestore {
         };
         let working = repository(&serve(vec![found], "0").await, "any").await;
         let row = working.get(&game.key()?).await?.unwrap();
-        let failed_precondition = serve(Vec::<Document>::new(), "9").await;
-        let broken = repository::<Match>(&failed_precondition, "any").await;
-        for outcome in [broken.replace(&row).await, broken.delete(&row).await] {
-            assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
+        // FAILED_PRECONDITION and NOT_FOUND.
+        for status in ["9", "5"] {
+            let address = serve(Vec::<Document>::new(), status).await;
+            let broken = repository::<Match>(&address, "any").await;
+            for outcome in [broken.replace(&row).await, broken.delete(&row).await] {
+                assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
+            }
         }
         Ok(())
     }
