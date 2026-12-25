@@ -1,10 +1,11 @@
 ad4130d0d5f61f0a2807e488706c925cfc6766b9a4cefc2cf04612bb4bb65b9b  ./.claude/settings.json
+d3d2b19e8277516c1c70b454874beb357cb949131f01bde1e0709dbc57e2deda  ./.github/workflows/ci.yml
 3c796f15d67299fd75e819c46bac067eee3aa05efb52267c320d0dc870207feb  ./.github/workflows/docker-acceptance.yml
 553140744289b84a9d2b036060ac274f5461b8b0802fe1d7cab7d2e9fad45204  ./.gitignore
 4f2ac04f1504829829f99b792b172d334b38875fc53819c680d77ef4cf372ad3  ./Cargo.lock
 b3eb6d41ffa893000aaef5d5aa06d96ecc4dd6b76cb327377103f1e5162dcfb5  ./Cargo.toml
 a1c874633e970ea7558af3fe0398072d6d4c40f035a6de0cc094fc08a2a82928  ./README.md
-f571e815c963a40059af11aa706f632b0d6831b01b1cce205f68e09e3aaddcba  ./VERIFICATION.md
+a0cfed85cd3a92e2bc90aa8e50cd2fbdc976560e36ec32d889e1443dccdf049c  ./VERIFICATION.md
 cf8c4a84aac06c654fb6de8c3120575c66ca4697645ff7d20a18e1aa67a71554  ./assets/brand/keyloom-logo-dark.svg
 28262437a900894dd00227b5ccd6d2cdf6caba2e6dd3f5cdefcd52d0c44396ad  ./assets/brand/keyloom-logo.svg
 a0fca55187cc00b2cf6134660d4d7514c1840a65609f4c3c6f3c24d7d54c23e7  ./assets/brand/keyloom-mark.svg
