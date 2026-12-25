@@ -10,7 +10,7 @@ From the directory containing `Cargo.toml`, use Docker Desktop with Linux contai
 bash scripts/test-local.sh dynamodb
 ```
 
-The helper validates Compose, starts the selected service, waits up to 240 seconds for health, then runs the Rust contract tests including the integration tests. It returns a failing exit status if startup or testing fails. It leaves services running for debugging. No cloud account, credentials file or environment setup is required. The first run downloads images and Cargo dependencies.
+The helper validates Compose, starts the selected service, waits up to 240 seconds for health, then runs the contract tests and the failure tests in `tests/failures/`, including those that need the service. It returns a failing exit status if startup or testing fails. It leaves services running for debugging. No cloud account, credentials file or environment setup is required. The first run downloads images and Cargo dependencies.
 
 | Helper argument | Docker image and role | Host endpoint | Cargo feature |
 |---|---|---|---|
@@ -29,7 +29,7 @@ For the whole suite, use the following command.
 bash scripts/test-local.sh
 ```
 
-The `floci` argument runs the DynamoDB, Cosmos, Firestore and Oracle contracts against Floci in a separate Compose project, so it can run beside the vendor services. It sets `KEYLOOM_TEST_TARGET=floci` for the tests. Every other argument uses the vendor images. Remove the Floci containers with `docker compose -f compose.floci.yaml down --volumes`.
+The `floci` argument runs the DynamoDB, Cosmos, Firestore and Oracle contracts against Floci in a separate Compose project, so it can run beside the vendor services. It sets `KEYLOOM_TEST_TARGET=floci` for the tests and leaves out the failure tests. Every other argument uses the vendor images. Remove the Floci containers with `docker compose -f compose.floci.yaml down --volumes`.
 
 When starting one service, Compose leaves any previously started services running. Run `docker compose ps --all` to inspect them.
 
@@ -39,17 +39,17 @@ If you already have a host development workflow, start the services you need. Th
 
 ```sh
 docker compose up --detach --wait --wait-timeout 240 dynamodb mongo
-cargo test --locked --features dynamodb,mongo --test contract -- --include-ignored
+cargo test --locked --features dynamodb,mongo --test contract --test failures -- --include-ignored
 ```
 
 For all six services without Bash, including from PowerShell, run these commands from the project root.
 
 ```sh
 docker compose up --detach --wait --wait-timeout 240
-cargo test --locked --features dynamodb,cosmos-emulator,firestore,bigtable-emulator,oracle,mongo --test contract -- --include-ignored
+cargo test --locked --features dynamodb,cosmos-emulator,firestore,bigtable-emulator,oracle,mongo --test contract --test failures -- --include-ignored
 ```
 
-Replace `contract` with `failures` to repeat the lost-response tests against the same services. Regular `cargo test` skips the service tests. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode, a direct MongoDB connection and anonymous credentials for the Google emulators.
+Regular `cargo test` skips the service tests. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode, a direct MongoDB connection and anonymous credentials for the Google emulators.
 
 ## Inspect, stop and reset
 

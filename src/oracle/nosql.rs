@@ -22,12 +22,14 @@ impl<T: Entity> Backend<T> for OracleNosql {
             .execute(&self.handle)
             .await
             .map_err(Error::storage)?;
-        let Some(data) = r.row() else { return Ok(None) };
+        let (data, version) = match (r.row(), r.version()) {
+            (None, None) => return Ok(None),
+            // With an empty version the SDK would send an unconditional put or delete.
+            (Some(data), Some(version)) if !version.is_empty() => (data, version),
+            _ => return Err(Error::Corrupt),
+        };
         let body = data.get_string("payload").ok_or(Error::Corrupt)?;
-        Ok(Some((
-            serde_json::from_str(&body)?,
-            r.version().ok_or(Error::Corrupt)?.clone(),
-        )))
+        Ok(Some((serde_json::from_str(&body)?, version.clone())))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Version>) -> Result<()> {
         let req =

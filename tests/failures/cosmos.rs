@@ -1,4 +1,5 @@
 use crate::{
+    Unencodable,
     model::{Match, sample},
     net,
 };
@@ -9,12 +10,11 @@ use azure_data_cosmos::{
     options::{BinaryEncodingOptions, ConnectionPoolOptions},
 };
 use keyloom::{Entity, Error, Key, Repository, Result, Snapshot, azure::cosmos::Cosmos};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::{HashMap, VecDeque},
-    io::Write as _,
-    net::{SocketAddr, TcpStream},
+    collections::VecDeque,
+    io,
+    net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -90,10 +90,35 @@ impl Account {
                 }
             }
         });
-        open(&connect(&addr.to_string(), timeout).await, "db").await
+        open(&connect(&addr.to_string(), http1(timeout)).await, "db").await
+    }
+    /// The driver prefers HTTP/2. Here the account resets the stream to lose an answer, with a code
+    /// that makes the driver label the attempt "not sent".
+    async fn http2_repo(&self) -> Repo {
+        let account = self.clone();
+        let addr = net::http2(move |request, respond| {
+            let mut answer = vec![];
+            if !account.answer(request, &mut answer) {
+                respond.send_reset(h2::Reason::PROTOCOL_ERROR);
+                return true;
+            }
+            let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let body = answer.split_off(end + 4);
+            let head = String::from_utf8(answer).unwrap();
+            let mut response = http::Response::builder().status(&head[9..12]);
+            for (name, value) in head.lines().filter_map(|l| l.split_once(": ")) {
+                response = response.header(name, value);
+            }
+            let response = response.body(()).unwrap();
+            let mut stream = respond.send_response(response, false).unwrap();
+            stream.send_data(io::Cursor::new(body), true).unwrap();
+            true
+        });
+        let default = ConnectionPoolOptions::builder().build().unwrap();
+        open(&connect(&addr.await, default).await, "db").await
     }
     /// Returns false to close the connection.
-    fn answer(&self, request: net::Request, socket: &mut TcpStream) -> bool {
+    fn answer(&self, request: net::Request, socket: &mut impl io::Write) -> bool {
         let header = |name| {
             let mut lines = request.head.lines().filter_map(|l| l.split_once(": "));
             lines.find(|l| l.0 == name).map_or("", |l| l.1)
@@ -166,7 +191,14 @@ fn properties(writers: &[String], reader: &str) -> Vec<u8> {
     account.to_string().into()
 }
 
-async fn connect(addr: &str, timeout: Duration) -> CosmosClient {
+fn http1(timeout: Duration) -> ConnectionPoolOptions {
+    ConnectionPoolOptions::builder()
+        .with_is_http2_allowed(false)
+        .with_max_dataplane_request_timeout(timeout)
+        .build()
+        .unwrap()
+}
+async fn connect(addr: &str, pool: ConnectionPoolOptions) -> CosmosClient {
     assert!(
         std::env::var_os("COSMOS_DISABLE_IMDS").is_some(),
         ".cargo/config.toml sets this to stop the SDK from contacting 169.254.169.254"
@@ -176,11 +208,6 @@ async fn connect(addr: &str, timeout: Duration) -> CosmosClient {
     let key =
         "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==";
     let account = AccountReference::with_authentication_key(endpoint, Secret::from(key));
-    let pool = ConnectionPoolOptions::builder()
-        .with_is_http2_allowed(false)
-        .with_max_dataplane_request_timeout(timeout)
-        .build()
-        .unwrap();
     // The default runtime is global, but its connections end with the Tokio runtime of one test.
     let runtime = CosmosRuntime::builder().with_connection_pool(pool);
     CosmosClient::builder()
@@ -268,6 +295,21 @@ async fn own_commit_is_not_a_conflict() -> Result<()> {
                 assert_eq!(score(&repo).await?, write.score(true), "{case}");
             }
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn own_commit_before_a_stream_reset_is_not_a_conflict() -> Result<()> {
+    let account = Account::default();
+    let repo = account.http2_repo().await;
+    for write in WRITES {
+        let result = attempt(&account, &repo, write, &[Committed(Loss::Closed)]).await;
+        assert!(
+            matches!(result, Err(Error::Storage(_))),
+            "{write:?}: {result:?}"
+        );
+        assert_eq!(score(&repo).await?, write.score(true), "{write:?}");
     }
     Ok(())
 }
@@ -395,20 +437,11 @@ async fn malformed_row_is_an_error() {
     }
 }
 
-/// Serde can derive this type, but JSON object keys must be strings.
-#[derive(Serialize, Deserialize)]
-struct Unencodable(HashMap<(u8, u8), u8>);
-impl Entity for Unencodable {
-    fn key(&self) -> Result<Key> {
-        Ok(key())
-    }
-}
-
 #[tokio::test]
 async fn value_that_cannot_be_encoded_is_not_sent() {
     let account = Account::default();
     let repo = Repository::new(Cosmos(account.repo(PATIENT).await.backend().0.clone()));
-    let result = repo.create(&Unencodable([((1, 2), 3)].into())).await;
+    let result = repo.create(&Unencodable::new()).await;
     assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
     assert_eq!(account.state().requests, 0);
 }
@@ -449,11 +482,15 @@ async fn emulator_database(client: &CosmosClient) -> String {
 #[tokio::test]
 #[ignore = "requires Azure Cosmos DB Linux emulator vNext at localhost:8081"]
 async fn emulator_commit_with_lost_response_is_found_by_a_fresh_read() -> Result<()> {
-    let client = connect(EMULATOR, PATIENT).await;
+    let client = connect(EMULATOR, http1(PATIENT)).await;
     for (write, request) in [(Create, "POST /"), (Replace, "PUT /"), (Delete, "DELETE /")] {
         let database = emulator_database(&client).await;
         let proxy = net::Proxy::new(EMULATOR);
-        let repo = open(&connect(&proxy.addr.to_string(), PATIENT).await, &database).await;
+        let repo = open(
+            &connect(&proxy.addr.to_string(), http1(PATIENT)).await,
+            &database,
+        )
+        .await;
         let row = write.prepare(&repo).await;
         proxy.lose(request);
         let result = write.run(&repo, row).await;
@@ -476,7 +513,7 @@ async fn emulator_commit_with_lost_response_is_found_by_a_fresh_read() -> Result
 #[tokio::test]
 #[ignore = "requires Azure Cosmos DB Linux emulator vNext at localhost:8081"]
 async fn emulator_without_the_container_is_not_a_conflict() -> Result<()> {
-    let client = connect(EMULATOR, PATIENT).await;
+    let client = connect(EMULATOR, http1(PATIENT)).await;
     let database = emulator_database(&client).await;
     let repo = open(&client, &database).await;
     let rows = [None, Replace.prepare(&repo).await, repo.get(&key()).await?];

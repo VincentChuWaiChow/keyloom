@@ -78,14 +78,15 @@ impl Firestore {
         };
         match s.code() {
             // A missing database or an unavailable encryption key gives the same codes as a stale
-            // token. Only a stale token still allows a read.
-            Code::FailedPrecondition | Code::NotFound => {
-                Err(self.find(k).await.err().unwrap_or(Error::Conflict))
-            }
+            // token. The token is stale only if a read works and does not find it.
+            Code::FailedPrecondition | Code::NotFound => match self.find(k).await? {
+                Some((_, current)) if current == *v => Err(Error::storage(s)),
+                _ => Err(Error::Conflict),
+            },
             _ => Err(Error::storage(s)),
         }
     }
-    async fn find(&self, k: &Key) -> Result<Option<Document>> {
+    async fn find(&self, k: &Key) -> Result<Option<(Document, Timestamp)>> {
         // GetDocument answers NOT_FOUND for a missing document and a missing database alike.
         // This call reports a missing document as a result.
         let mut results = self
@@ -102,7 +103,10 @@ impl Firestore {
             .into_inner();
         while let Some(r) = results.message().await.map_err(Error::storage)? {
             match r.result {
-                Some(Lookup::Found(document)) => return Ok(Some(document)),
+                Some(Lookup::Found(document)) => {
+                    let v = document.update_time.ok_or(Error::Corrupt)?;
+                    return Ok(Some((document, v)));
+                }
                 Some(Lookup::Missing(_)) => return Ok(None),
                 None => {}
             }
@@ -114,14 +118,13 @@ impl Firestore {
 impl<T: Entity> Backend<T> for Firestore {
     type Version = Timestamp;
     async fn read(&self, k: &Key) -> Result<Option<(T, Timestamp)>> {
-        let Some(mut document) = self.find(k).await? else {
+        let Some((mut document, v)) = self.find(k).await? else {
             return Ok(None);
         };
         let body = document.fields.remove("payload").and_then(|v| v.value_type);
         let Some(ValueType::StringValue(body)) = body else {
             return Err(Error::Corrupt);
         };
-        let v = document.update_time.ok_or(Error::Corrupt)?;
         Ok(Some((serde_json::from_str(&body)?, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<()> {

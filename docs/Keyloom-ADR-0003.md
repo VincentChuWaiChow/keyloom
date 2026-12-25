@@ -46,7 +46,7 @@ The Bigtable adapter does not use the `read_rows` method of `bigtable_rs` 0.5.0.
 
 The cost is that Firestore's `ABORTED`, which means contention, also reaches the caller as `Storage`. Retrying is the application's decision, as in the rest of the contract.
 
-Firestore also answers a missing database or an unavailable encryption key with the codes of a stale token. When it rejects a replace or delete, the adapter therefore reads the document once and reports `Conflict` only if that read works.
+Firestore also answers a missing database or an unavailable encryption key with the codes of a stale token. When it rejects a replace or delete, the adapter therefore reads the document once. It reports `Conflict` only if that read works and does not find the caller's version.
 
 ### Local emulators
 

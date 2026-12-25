@@ -42,16 +42,16 @@ jobs:
         include:
           - target: dynamodb
             services: 1
-            tests: aws::native_contract aws::synthetic_contract
+            tests: aws::native_contract aws::synthetic_contract dynamodb::lost_answer_from_a_real_engine_is_reconciled_by_reading
           - target: mongo
             services: 1
-            tests: mongo_contract
+            tests: mongo_contract mongo::committed_write_with_a_lost_response_shows_up_when_read_back
           - target: oracle
             services: 1
-            tests: oracle_local_contract
+            tests: oracle_local_contract oracle::lost_response_hides_a_committed_mutation
           - target: cosmos
             services: 1
-            tests: cosmos_local_contract
+            tests: cosmos_local_contract cosmos::emulator_commit_with_lost_response_is_found_by_a_fresh_read cosmos::emulator_without_the_container_is_not_a_conflict
           - target: firestore
             services: 1
             tests: gcp::firestore::firestore_contract gcp::firestore::firestore_lost_answers
@@ -60,7 +60,7 @@ jobs:
             tests: gcp::bigtable::bigtable_contract gcp::bigtable::bigtable_lost_answers
           - target: all
             services: 6
-            tests: aws::native_contract aws::synthetic_contract mongo_contract oracle_local_contract cosmos_local_contract gcp::firestore::firestore_contract gcp::firestore::firestore_lost_answers gcp::bigtable::bigtable_contract gcp::bigtable::bigtable_lost_answers
+            tests: aws::native_contract aws::synthetic_contract mongo_contract oracle_local_contract cosmos_local_contract gcp::firestore::firestore_contract gcp::firestore::firestore_lost_answers gcp::bigtable::bigtable_contract gcp::bigtable::bigtable_lost_answers dynamodb::lost_answer_from_a_real_engine_is_reconciled_by_reading mongo::committed_write_with_a_lost_response_shows_up_when_read_back oracle::lost_response_hides_a_committed_mutation cosmos::emulator_commit_with_lost_response_is_found_by_a_fresh_read cosmos::emulator_without_the_container_is_not_a_conflict
           - target: floci
             services: 4
             tests: aws::native_contract aws::synthetic_contract oracle_local_contract cosmos_local_contract gcp::firestore::firestore_contract gcp::firestore::firestore_lost_answers
@@ -83,7 +83,10 @@ jobs:
           for test in $EXPECTED_TESTS; do
             grep -Fx "test $test ... ok" "$RUNNER_TEMP/run.log"
           done
-          grep -E '^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/run.log"
+          # Each test binary prints one result line. None may have ignored or filtered tests.
+          grep '^test result: ' "$RUNNER_TEMP/run.log"
+          clean=$(grep -cE '^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/run.log")
+          test "$clean" -eq "$(grep -c '^test result: ' "$RUNNER_TEMP/run.log")"
           docker compose ps --all --format 'table {{.Service}}\t{{.Status}}\t{{.Image}}'
           healthy=$(docker compose ps --all --format '{{.Service}} {{.Health}}' | grep -c ' healthy$')
           echo "$healthy of $EXPECTED_SERVICES services healthy"

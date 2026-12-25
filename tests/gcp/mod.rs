@@ -1,8 +1,6 @@
 #![cfg(any(feature = "firestore", feature = "bigtable-emulator"))]
 use super::*;
-use gcloud_sdk::{
-    GoogleApi, google_cloud_auth::credentials::anonymous, prost::Message, tonic::codegen::http,
-};
+use gcloud_sdk::{GoogleApi, google_cloud_auth::credentials::anonymous};
 use keyloom::Entity;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -164,47 +162,10 @@ async fn lost_answers_are_storage_errors<B: Backend<Match>>(
     Ok(())
 }
 
-/// A gRPC server for answers that the emulators never give. It sends the same one to every call.
-async fn serve(messages: Vec<impl Message>, status: &'static str) -> String {
-    let frames = messages.iter().map(|m| {
-        let mut frame = vec![0];
-        frame.extend((m.encoded_len() as u32).to_be_bytes());
-        frame.extend(m.encode_to_vec());
-        frame
-    });
-    let frames: Vec<_> = frames.collect();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut connection = h2::server::handshake(socket).await.unwrap();
-        while let Some(Ok((_, mut respond))) = connection.accept().await {
-            let head = http::Response::builder().header("content-type", "application/grpc");
-            let mut body = respond
-                .send_response(head.body(()).unwrap(), false)
-                .unwrap();
-            for frame in &frames {
-                body.send_data(frame.clone().into(), false).unwrap();
-            }
-            let mut trailers = http::HeaderMap::new();
-            trailers.insert("grpc-status", http::HeaderValue::from_static(status));
-            body.send_trailers(trailers).unwrap();
-        }
-    });
-    address
-}
-
 #[cfg(feature = "firestore")]
 mod firestore {
     use super::*;
-    use gcloud_sdk::{
-        google::firestore::v1::{
-            BatchGetDocumentsResponse, Document, Value,
-            batch_get_documents_response::Result::Found, firestore_client::FirestoreClient,
-            value::ValueType::StringValue,
-        },
-        prost_types::Timestamp,
-    };
+    use gcloud_sdk::google::firestore::v1::firestore_client::FirestoreClient;
     use keyloom::gcp::firestore::Firestore;
 
     fn emulator() -> &'static str {
@@ -245,33 +206,6 @@ mod firestore {
         }
         Ok(())
     }
-    /// An unavailable encryption key or a missing database gives the same codes as a stale token.
-    #[tokio::test]
-    async fn firestore_failure_is_not_a_conflict() -> Result<()> {
-        let game = sample();
-        let payload = Value {
-            value_type: Some(StringValue(serde_json::to_string(&game)?)),
-        };
-        let found = BatchGetDocumentsResponse {
-            result: Some(Found(Document {
-                fields: [("payload".into(), payload)].into(),
-                update_time: Some(Timestamp::default()),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        let working = repository(&serve(vec![found], "0").await, "any").await;
-        let row = working.get(&game.key()?).await?.unwrap();
-        // FAILED_PRECONDITION and NOT_FOUND.
-        for status in ["9", "5"] {
-            let address = serve(Vec::<Document>::new(), status).await;
-            let broken = repository::<Match>(&address, "any").await;
-            for outcome in [broken.replace(&row).await, broken.delete(&row).await] {
-                assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(feature = "bigtable-emulator")]
@@ -279,10 +213,7 @@ mod bigtable {
     use super::*;
     use bigtable_rs::{
         bigtable::{BigTable, BigTableConnection},
-        google::bigtable::v2::{
-            ReadRowsRequest, ReadRowsResponse,
-            read_rows_response::{CellChunk, cell_chunk::RowStatus},
-        },
+        google::bigtable::v2::ReadRowsRequest,
     };
     use gcloud_sdk::google::bigtable::admin::v2::{
         ColumnFamily, CreateTableRequest, DeleteTableRequest, Table,
@@ -389,40 +320,5 @@ mod bigtable {
             Ok(())
         })
         .await
-    }
-    /// The service may split one row over several messages.
-    #[tokio::test]
-    async fn bigtable_reads_a_split_row() -> Result<()> {
-        let game = sample();
-        let payload = serde_json::to_vec(&game)?;
-        let (start, end) = payload.split_at(10);
-        let messages = [
-            CellChunk {
-                row_key: b"M-1042#MATCH".into(),
-                family_name: Some(FAMILY.into()),
-                qualifier: Some(b"payload".into()),
-                value: start.into(),
-                value_size: payload.len() as i32,
-                ..Default::default()
-            },
-            CellChunk {
-                value: end.into(),
-                ..Default::default()
-            },
-            CellChunk {
-                qualifier: Some(b"rev".into()),
-                value: b"1".into(),
-                row_status: Some(RowStatus::CommitRow(true)),
-                ..Default::default()
-            },
-        ]
-        .map(|chunk| ReadRowsResponse {
-            chunks: vec![chunk],
-            ..Default::default()
-        });
-        let address = serve(messages.into(), "0").await;
-        let repo = repository::<Match>(&address, "any", FAMILY);
-        assert_eq!(repo.get(&game.key()?).await?.unwrap().value, game);
-        Ok(())
     }
 }

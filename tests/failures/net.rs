@@ -1,6 +1,7 @@
-//! Loopback servers that fail on demand. Plain threads, so they need no Tokio features.
+//! Loopback servers that fail on demand.
 use std::{
-    io::{Read, Write},
+    future::poll_fn,
+    io::{Cursor, Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
@@ -29,7 +30,7 @@ pub fn listen(session: impl Fn(TcpStream) + Send + Sync + 'static) -> SocketAddr
 }
 
 pub struct Request {
-    /// Request line and headers, unmodified.
+    /// Request line and headers. HTTP/2 requests are written as HTTP/1.1.
     pub head: String,
     pub body: Vec<u8>,
 }
@@ -40,18 +41,71 @@ pub fn http(handler: impl FnMut(Request) -> Option<(u16, Vec<u8>)> + Send + 'sta
     let handler = Mutex::new(handler);
     listen(move |mut socket| {
         while let Some(request) = read_request(&mut socket) {
+            // The Oracle SDK rejects a response that does not echo its request id.
+            let id = (request.head.lines()).find(|l| l.starts_with("x-nosql-request-id"));
+            let id = id.map_or(String::new(), |l| format!("{l}\r\n"));
             let Some((status, body)) = (handler.lock().unwrap())(request) else {
                 let _ = socket.shutdown(Shutdown::Both);
                 return;
             };
             let length = body.len();
-            let head = format!("HTTP/1.1 {status} X\r\ncontent-length: {length}\r\n\r\n");
+            let head = format!("HTTP/1.1 {status} X\r\n{id}content-length: {length}\r\n\r\n");
             if (socket.write_all(&[head.as_bytes(), &body].concat())).is_err() {
                 return;
             }
         }
     })
 }
+
+/// HTTP/2 server without TLS. It reads one whole request at a time. `answer` returns false to close
+/// the connection.
+pub async fn http2(
+    answer: impl Fn(Request, &mut Respond) -> bool + Clone + Send + 'static,
+) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let handshake = h2::server::Builder::new().handshake(socket);
+                let mut connection = handshake.await.unwrap();
+                while let Some(Ok((request, mut respond))) = connection.accept().await {
+                    let (parts, mut stream) = request.into_parts();
+                    let host = parts.uri.authority().unwrap();
+                    let mut head = format!(
+                        "{} {} X\r\nhost: {host}\r\n",
+                        parts.method,
+                        parts.uri.path()
+                    );
+                    for (name, value) in &parts.headers {
+                        head += &format!("{name}: {}\r\n", value.to_str().unwrap());
+                    }
+                    let mut body = vec![];
+                    loop {
+                        // The rest of the body arrives only while the connection is polled.
+                        tokio::select! {
+                            data = stream.data() => match data {
+                                Some(data) => {
+                                    let data = data.unwrap();
+                                    stream.flow_control().release_capacity(data.len()).unwrap();
+                                    body.extend(data);
+                                }
+                                None => break,
+                            },
+                            _ = poll_fn(|cx| connection.poll_closed(cx)) => return,
+                        }
+                    }
+                    if !answer(Request { head, body }, &mut respond) {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+pub type Respond = h2::server::SendResponse<Cursor<Vec<u8>>>;
 
 pub fn read_request(socket: &mut TcpStream) -> Option<Request> {
     let mut data = Vec::new();

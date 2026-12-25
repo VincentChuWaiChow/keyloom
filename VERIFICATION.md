@@ -96,17 +96,19 @@ CI starts no database and contacts no managed service. The integration results i
 
 ## Failure semantics
 
-25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB Local 3.3.2 and the Cosmos vNext emulator from [compose.yaml](compose.yaml)
+25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB, Cosmos DB, Oracle NoSQL and MongoDB from [compose.yaml](compose.yaml)
 
-`tests/failures/` covers KL-06 for DynamoDB and Cosmos DB. 14 tests need no database and 3 ignored tests need the local engines. All 17 passed. With the adapters from before this change, 8 of them fail.
+`tests/failures/` covers KL-06 for every adapter. 42 tests need no database and 5 ignored tests need the local engines. All 47 passed. With the adapters from commit da2ad5f, 11 of them fail.
 
-| Finding on the previous adapters | Seen on | Result now |
+| Finding on those adapters | Seen on | Result now |
 |---|---|---|
 | DynamoDB: a committed create, replace or delete whose response was lost came back as `Conflict`, because the SDK resent it | DynamoDB Local | `Storage` |
 | Cosmos DB: the same | vNext emulator | `Storage` |
 | Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
+| Oracle NoSQL: a row without a value read as absent. A row with an empty version gave a snapshot whose replace and delete were unconditional. | Scripted replies only | `Corrupt` |
+| Firestore: a replace or delete that was rejected during a brief outage came back as `Conflict`, although the caller's version was still current | Scripted replies only | `Storage` |
 
-The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 14 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 42 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
 
 ```sh
 cargo test --locked --all-features --test failures
