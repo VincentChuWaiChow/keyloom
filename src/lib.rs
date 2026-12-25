@@ -62,7 +62,8 @@ pub trait Entity: Serialize + DeserializeOwned + Send + Sync {
 }
 
 /// Adapter contract. None means insert only. Some requires an atomic version match.
-/// Return Conflict when the condition fails. Never emulate this with read-then-write.
+/// Return Conflict when the condition fails, but Storage when an earlier attempt of the same
+/// call may have committed. Never emulate this with read-then-write.
 pub trait Backend<T: Entity>: Send + Sync {
     type Version: Send + Sync;
     fn read(&self, key: &Key) -> impl Future<Output = Result<Option<(T, Self::Version)>>> + Send;
