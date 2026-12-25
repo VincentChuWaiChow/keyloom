@@ -90,7 +90,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 A candidate TencentDB deployment uses the MongoDB adapter. Check its server version, topology, TLS, shard key, unique constraints and write concern against the real endpoint. Matching a local MongoDB test is insufficient evidence for TencentDB.
 
-**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed. Firestore is the exception. It also answers `FAILED_PRECONDITION` when a customer-managed encryption key is unavailable, so replace and delete can then report a false conflict. The next read reports that failure as `Storage`.
+**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed.
 
 Do not retry a business mutation blindly after a timeout. Read back using a stable operation ID where the domain supplies one. Reconcile before applying another change. For Cosmos, check container existence and permissions independently because the adapter maps point-read HTTP 404 to absence. The host must redact provider diagnostics, tokens, credentials and sensitive keys.
 
@@ -155,7 +155,7 @@ A new backend must specify its physical key mapping, version lifecycle, error ma
 | `docker compose config --quiet` | Compose parses the file without starting a service. |
 | Run the helper with `dynamodb` on a clean stack | Only DynamoDB starts. Both GSI layout tests execute. |
 | Run with `cosmos`, `firestore`, `bigtable`, `oracle` or `mongo` individually | The selected adapter's integration test runs alongside its in-process checks. |
-| Run without arguments | Six healthy services, ten in-process checks and nine service tests. No ignored tests in the contract target. |
+| Run without arguments | Six healthy services. Every in-process check and service test passes, and none is ignored. |
 | Select `managed` or pass two arguments | Exit with status 2 before contacting Docker or Cargo. |
 | Fail startup | Display the service status and exit before testing. |
 

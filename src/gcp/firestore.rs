@@ -71,19 +71,21 @@ impl Firestore {
         };
         self.client.get().commit(request).await.map(|_| ())
     }
-}
-/// Normally the token is stale or the document is gone. An unavailable customer-managed encryption
-/// key gives the same code. The next read then reports it as `Storage`.
-fn failure(s: Status) -> Error {
-    match s.code() {
-        Code::FailedPrecondition | Code::NotFound => Error::Conflict,
-        _ => Error::storage(s),
+    /// Commits only if the document still has the version `v`.
+    async fn commit_at(&self, k: &Key, operation: Operation, v: &Timestamp) -> Result<()> {
+        let Err(s) = self.commit(operation, ConditionType::UpdateTime(*v)).await else {
+            return Ok(());
+        };
+        match s.code() {
+            // A missing database or an unavailable encryption key gives the same codes as a stale
+            // token. Only a stale token still allows a read.
+            Code::FailedPrecondition | Code::NotFound => {
+                Err(self.find(k).await.err().unwrap_or(Error::Conflict))
+            }
+            _ => Err(Error::storage(s)),
+        }
     }
-}
-
-impl<T: Entity> Backend<T> for Firestore {
-    type Version = Timestamp;
-    async fn read(&self, k: &Key) -> Result<Option<(T, Timestamp)>> {
+    async fn find(&self, k: &Key) -> Result<Option<Document>> {
         // GetDocument answers NOT_FOUND for a missing document and a missing database alike.
         // This call reports a missing document as a result.
         let mut results = self
@@ -99,19 +101,28 @@ impl<T: Entity> Backend<T> for Firestore {
             .map_err(Error::storage)?
             .into_inner();
         while let Some(r) = results.message().await.map_err(Error::storage)? {
-            let mut document = match r.result {
-                Some(Lookup::Found(d)) => d,
+            match r.result {
+                Some(Lookup::Found(document)) => return Ok(Some(document)),
                 Some(Lookup::Missing(_)) => return Ok(None),
-                None => continue,
-            };
-            let body = document.fields.remove("payload").and_then(|v| v.value_type);
-            let Some(ValueType::StringValue(body)) = body else {
-                return Err(Error::Corrupt);
-            };
-            let v = document.update_time.ok_or(Error::Corrupt)?;
-            return Ok(Some((serde_json::from_str(&body)?, v)));
+                None => {}
+            }
         }
         Err(Error::Corrupt)
+    }
+}
+
+impl<T: Entity> Backend<T> for Firestore {
+    type Version = Timestamp;
+    async fn read(&self, k: &Key) -> Result<Option<(T, Timestamp)>> {
+        let Some(mut document) = self.find(k).await? else {
+            return Ok(None);
+        };
+        let body = document.fields.remove("payload").and_then(|v| v.value_type);
+        let Some(ValueType::StringValue(body)) = body else {
+            return Err(Error::Corrupt);
+        };
+        let v = document.update_time.ok_or(Error::Corrupt)?;
+        Ok(Some((serde_json::from_str(&body)?, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<()> {
         let document = Operation::Update(Document {
@@ -132,19 +143,11 @@ impl<T: Entity> Backend<T> for Firestore {
                     Code::AlreadyExists => Error::Conflict,
                     _ => Error::storage(s),
                 }),
-            Some(v) => self
-                .commit(document, ConditionType::UpdateTime(*v))
-                .await
-                .map_err(failure),
+            Some(v) => self.commit_at(k, document, v).await,
         }
     }
     async fn remove(&self, k: &Key, v: &Timestamp) -> Result<()> {
-        self.commit(
-            Operation::Delete(self.name(k)),
-            ConditionType::UpdateTime(*v),
-        )
-        .await
-        .map_err(failure)
+        self.commit_at(k, Operation::Delete(self.name(k)), v).await
     }
 }
 
