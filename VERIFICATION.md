@@ -98,7 +98,7 @@ CI starts no database and contacts no managed service. The integration results i
 
 25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB, Cosmos DB, Oracle NoSQL and MongoDB from [compose.yaml](compose.yaml)
 
-`tests/failures/` covers KL-06 for every adapter. 43 tests need no database and 5 ignored tests need the local engines. All 48 passed. With the adapters from commit da2ad5f, 12 of them fail.
+`tests/failures/` covers KL-06 for every adapter. 47 tests need no database and 5 ignored tests need the local engines. All 52 passed. With the adapters from commit da2ad5f, 14 of them fail.
 
 | Finding on those adapters | Seen on | Result now |
 |---|---|---|
@@ -106,10 +106,11 @@ CI starts no database and contacts no managed service. The integration results i
 | Cosmos DB: the same | vNext emulator | `Storage` |
 | Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
 | Cosmos DB: a record with the id `.` or `..` could be created but not read. With `..`, `Backend::write` accepted a stale version and `Backend::remove` deleted the whole container | vNext emulator | Both ids work like any other. A record that was stored earlier under such an id stays unreadable |
-| Oracle NoSQL: a row without a value read as absent. A row with an empty version gave a snapshot whose replace and delete were unconditional. | Scripted replies only | `Corrupt` |
+| Oracle NoSQL: a row without a value read as absent. A row with an empty version gave a snapshot whose replace and delete were unconditional | Scripted replies only | `Corrupt` |
+| Cosmos DB: a record with an empty ETag gave such a snapshot too. Over Gateway 2.0 the driver leaves out the condition | Scripted replies only | `Corrupt` |
 | Firestore: a replace or delete that was rejected during a brief outage came back as `Conflict`, although the caller's version was still current | Scripted replies only | `Storage` |
 
-The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 43 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 47 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
 
 ```sh
 cargo test --locked --all-features --test failures
@@ -128,20 +129,20 @@ Use the versions above or document replacements. Start disposable services on lo
 
 | Service | Local setup | Test filter |
 |---|---|---|
-| DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws::` |
-| MongoDB | Standalone on 27018 | `mongo_contract` |
-| Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos_local_contract` |
+| DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws:: dynamodb::` |
+| MongoDB | Standalone on 27018 | `mongo` |
+| Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos` |
 | Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `gcp::firestore` |
 | Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `gcp::bigtable` |
-| Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle_local_contract` |
+| Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle` |
 
 ```sh
 cargo test --locked --all-features
-cargo test --locked --all-features --test contract -- --ignored --nocapture --skip cosmos_local
+cargo test --locked --all-features --test contract --test failures -- --ignored --nocapture --skip cosmos
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-The second command runs every integration test except Cosmos. On an appropriate emulator runner, remove the skip flag. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the integration tests.
+The second command runs every integration test except Cosmos. On an appropriate emulator runner, remove the skip flag. To select one service, add its filter at the end. Only run a service when its local instance is ready. The first command alone skips the integration tests.
 
 ## Managed verification runner
 

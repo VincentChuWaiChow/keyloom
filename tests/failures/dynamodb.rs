@@ -1,4 +1,5 @@
 use crate::{
+    Unencodable,
     model::{Match, sample},
     net,
 };
@@ -250,6 +251,7 @@ async fn provider_failure_is_a_storage_error() -> Result<()> {
         ("closed", None),
         ("denied", coded(400, "AccessDeniedException")),
         ("no table", coded(400, "ResourceNotFoundException")),
+        ("transaction", coded(400, "TransactionConflictException")),
         (
             "throttled",
             coded(400, "ProvisionedThroughputExceededException"),
@@ -297,6 +299,19 @@ async fn malformed_item_is_corrupt_and_malformed_payload_is_a_json_error() -> Re
             other => panic!("{case}: {other:?}"),
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn value_that_cannot_be_encoded_is_not_sent() -> Result<()> {
+    let table = Table::new(None, None);
+    let client = Client::from_conf(quick(serve(&table)).build());
+    let (db, value) = (Dynamo::new(client, "matches"), Unencodable::new());
+    for expected in [None, Some(&"r1".to_owned())] {
+        let result = db.write(&value.key()?, &value, expected).await;
+        assert!(matches!(result, Err(Error::Json(_))), "{result:?}");
+    }
+    assert_eq!(table.lock().unwrap().requests, 0);
     Ok(())
 }
 

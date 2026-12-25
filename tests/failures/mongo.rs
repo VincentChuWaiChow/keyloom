@@ -146,6 +146,7 @@ async fn other_rejections_and_unconfirmed_writes_are_storage_errors() {
     for reply in [
         doc! {"ok": 0, "code": 13, "codeName": "Unauthorized"},
         doc! {"ok": 0, "code": 10107, "codeName": "NotWritablePrimary"},
+        doc! {"ok": 0, "code": 112, "codeName": "WriteConflict"},
         doc! {"ok": 1, "n": 0, "writeErrors": [{"index": 0, "code": 121}]},
         doc! {"ok": 1},
         unconfirmed,

@@ -8,10 +8,7 @@ use h2::Reason;
 use keyloom::{Backend, Entity, Error, Result};
 use std::{
     io::Cursor,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering::SeqCst},
-    },
+    sync::{Arc, Mutex},
 };
 
 const MUTATIONS: [&str; 3] = ["create", "replace", "delete"];
@@ -43,14 +40,23 @@ fn lost(done: impl Message, rejection: &[Reply]) -> Vec<Vec<Reply>> {
     fault.into_iter().map(script).collect()
 }
 
-/// A gRPC server that gives the n-th request the n-th reply and repeats the last one. It also
-/// returns the number of requests.
-async fn serve(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>) {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let count = requests.clone();
-    let address = net::http2(move |_, respond| {
-        let n = count.fetch_add(1, SeqCst);
-        let (messages, status) = match replies.get(n).or(replies.last()).unwrap() {
+/// The bodies of the requests that a server has read.
+type Requests = Arc<Mutex<Vec<Vec<u8>>>>;
+fn decode<M: Message + Default>(requests: &Requests) -> Vec<M> {
+    let requests = requests.lock().unwrap();
+    // Five bytes come before each gRPC message.
+    let decode = |body: &Vec<u8>| M::decode(&body[5..]).unwrap();
+    requests.iter().map(decode).collect()
+}
+/// A gRPC server that gives the n-th request the n-th reply and repeats the last one.
+async fn serve(replies: Vec<Reply>) -> (String, Requests) {
+    let requests = Requests::default();
+    let log = requests.clone();
+    let address = net::http2(move |request, respond| {
+        let mut log = log.lock().unwrap();
+        let reply = replies.get(log.len()).or(replies.last()).unwrap();
+        log.push(request.body);
+        let (messages, status) = match reply {
             Close => return false,
             Refuse => {
                 respond.send_reset(Reason::REFUSED_STREAM);
@@ -119,8 +125,10 @@ mod firestore {
     use gcloud_sdk::{
         GoogleApi,
         google::firestore::v1::{
-            BatchGetDocumentsResponse, CommitResponse, Document, Value,
-            batch_get_documents_response::Result as Lookup, firestore_client::FirestoreClient,
+            BatchGetDocumentsResponse, CommitRequest, CommitResponse, Document, Value,
+            batch_get_documents_response::Result as Lookup,
+            firestore_client::FirestoreClient,
+            precondition::ConditionType::{Exists, UpdateTime},
             value::ValueType,
         },
         google_cloud_auth::credentials::anonymous,
@@ -128,10 +136,14 @@ mod firestore {
     };
     use keyloom::gcp::firestore::Firestore;
 
-    const V1: Timestamp = Timestamp {
-        seconds: 1,
-        nanos: 0,
-    };
+    /// Two versions can differ by less than a second.
+    const fn version(n: i32) -> Timestamp {
+        Timestamp {
+            seconds: 1,
+            nanos: n * 1000,
+        }
+    }
+    const V1: Timestamp = version(1);
 
     async fn adapter(address: &str) -> Firestore {
         let client = GoogleApi::from_function_with_credentials(
@@ -149,7 +161,7 @@ mod firestore {
             ..Default::default()
         })
     }
-    fn found(payload: Option<ValueType>, seconds: Option<i64>) -> Reply {
+    fn found(payload: Option<ValueType>, n: Option<i32>) -> Reply {
         let value = |value_type| Value {
             value_type: Some(value_type),
         };
@@ -158,18 +170,37 @@ mod firestore {
                 .map(|p| ("payload".into(), value(p)))
                 .into_iter()
                 .collect(),
-            update_time: seconds.map(|seconds| Timestamp { seconds, nanos: 0 }),
+            update_time: n.map(version),
             ..Default::default()
         })))
     }
-    fn stored(seconds: i64) -> Reply {
+    fn stored(n: i32) -> Reply {
         let payload = serde_json::to_string(&sample()).unwrap();
-        found(Some(ValueType::StringValue(payload)), Some(seconds))
+        found(Some(ValueType::StringValue(payload)), Some(n))
     }
 
+    fn missing() -> Reply {
+        lookup(Some(Lookup::Missing(String::new())))
+    }
+
+    /// Without its condition, a mutation would change another client's record.
+    #[tokio::test]
+    async fn firestore_sends_every_mutation_with_its_condition() -> Result<()> {
+        let (address, requests) = serve(vec![answer(CommitResponse::default())]).await;
+        let db = adapter(&address).await;
+        for operation in MUTATIONS {
+            mutate(&db, operation, &V1).await?;
+        }
+        let conditions: Vec<_> = decode::<CommitRequest>(&requests)
+            .into_iter()
+            .flat_map(|commit| commit.writes)
+            .map(|write| write.current_document.unwrap().condition_type.unwrap())
+            .collect();
+        assert_eq!(conditions, [Exists(false), UpdateTime(V1), UpdateTime(V1)]);
+        Ok(())
+    }
     #[tokio::test]
     async fn firestore_conflict_needs_a_rejection_of_the_only_attempt() {
-        let missing = || lookup(Some(Lookup::Missing(String::new())));
         for (operation, code, now) in [
             ("create", "6", stored(2)),
             ("replace", "9", stored(2)),
@@ -191,7 +222,7 @@ mod firestore {
                     mutate(&adapter(&address).await, operation, &V1).await,
                     &case,
                 );
-                assert_eq!(requests.load(SeqCst), 1, "{case}");
+                assert_eq!(requests.lock().unwrap().len(), 1, "{case}");
             }
         }
     }
@@ -202,7 +233,7 @@ mod firestore {
             always_fails(adapter(&address).await, &V1, code).await?;
             // The codes of a stale token cause a read after a replace and a delete.
             let reads = if ["5", "9"].contains(&code) { 2 } else { 0 };
-            assert_eq!(requests.load(SeqCst), 4 + reads, "{code}");
+            assert_eq!(requests.lock().unwrap().len(), 4 + reads, "{code}");
         }
         // The outage ends before the adapter reads, and the caller's version is still current.
         // ALREADY_EXISTS has a meaning only for a create.
@@ -211,7 +242,11 @@ mod firestore {
                 let (address, requests) = serve(vec![status(code), stored(1)]).await;
                 let outcome = mutate(&adapter(&address).await, operation, &V1).await;
                 is_storage(outcome, &format!("{operation}, brief {code}"));
-                assert_eq!(requests.load(SeqCst), count, "{operation}, brief {code}");
+                assert_eq!(
+                    requests.lock().unwrap().len(),
+                    count,
+                    "{operation}, brief {code}"
+                );
             }
         }
         // The client connects when it is built, so the endpoint goes away afterwards.
@@ -219,6 +254,15 @@ mod firestore {
         let db = adapter(&listener.local_addr().unwrap().to_string()).await;
         drop(listener);
         always_fails(db, &V1, "unreachable").await
+    }
+    #[tokio::test]
+    async fn firestore_reads_a_document_with_its_version() -> Result<()> {
+        for (reply, expected) in [(stored(1), Some((sample(), V1))), (missing(), None)] {
+            let (address, _) = serve(vec![reply]).await;
+            let row = adapter(&address).await.read(&sample().key()?).await?;
+            assert_eq!(row, expected);
+        }
+        Ok(())
     }
     #[tokio::test]
     async fn firestore_malformed_document() -> Result<()> {
@@ -252,7 +296,7 @@ mod firestore {
     async fn firestore_unencodable_value_is_never_sent() {
         let (address, requests) = serve(vec![answer(CommitResponse::default())]).await;
         rejects_an_unencodable_value(adapter(&address).await, V1).await;
-        assert_eq!(requests.load(SeqCst), 0);
+        assert_eq!(requests.lock().unwrap().len(), 0);
     }
 }
 
@@ -262,8 +306,12 @@ mod bigtable {
     use bigtable_rs::{
         bigtable::BigTableConnection,
         google::bigtable::v2::{
-            CheckAndMutateRowResponse, ReadRowsResponse,
+            CheckAndMutateRowRequest, CheckAndMutateRowResponse, ColumnRange, ReadRowsResponse,
+            ValueRange,
+            column_range::{EndQualifier, StartQualifier},
             read_rows_response::{CellChunk, cell_chunk::RowStatus},
+            row_filter::Filter,
+            value_range::{EndValue, StartValue},
         },
     };
     use keyloom::gcp::bigtable::Bigtable;
@@ -293,6 +341,41 @@ mod bigtable {
         }
     }
 
+    /// Without its predicate, a mutation would change another client's record.
+    #[tokio::test]
+    async fn bigtable_sends_every_mutation_with_its_condition() -> Result<()> {
+        let columns = |name: Option<&str>| {
+            Filter::ColumnRangeFilter(ColumnRange {
+                family_name: "match".into(),
+                start_qualifier: name.map(|n| StartQualifier::StartQualifierClosed(n.into())),
+                end_qualifier: name.map(|n| EndQualifier::EndQualifierClosed(n.into())),
+            })
+        };
+        let exists = [columns(None), Filter::CellsPerRowLimitFilter(1)];
+        let current = [
+            columns(Some("rev")),
+            Filter::CellsPerColumnLimitFilter(1),
+            Filter::ValueRangeFilter(ValueRange {
+                start_value: Some(StartValue::StartValueClosed(b"v1".into())),
+                end_value: Some(EndValue::EndValueClosed(b"v1".into())),
+            }),
+        ];
+        for operation in MUTATIONS {
+            let create = operation == "create";
+            let (address, requests) = serve(vec![answer(matched(!create))]).await;
+            mutate(&adapter(&address), operation, &"v1".into()).await?;
+            let request = decode::<CheckAndMutateRowRequest>(&requests).remove(0);
+            let Some(Filter::Chain(chain)) = request.predicate_filter.unwrap().filter else {
+                panic!("{operation}: another kind of filter");
+            };
+            let filters = chain.filters.into_iter().map(|f| f.filter.unwrap());
+            let expected: &[_] = if create { &exists } else { &current };
+            assert_eq!(filters.collect::<Vec<_>>(), expected, "{operation}");
+            assert_eq!(request.true_mutations.is_empty(), create, "{operation}");
+            assert_eq!(request.false_mutations.is_empty(), !create, "{operation}");
+        }
+        Ok(())
+    }
     #[tokio::test]
     async fn bigtable_conflict_needs_a_rejection_of_the_only_attempt() {
         for operation in MUTATIONS {
@@ -311,7 +394,7 @@ mod bigtable {
                     mutate(&adapter(&address), operation, &"1".into()).await,
                     &case,
                 );
-                assert_eq!(requests.load(SeqCst), 1, "{case}");
+                assert_eq!(requests.lock().unwrap().len(), 1, "{case}");
             }
         }
     }
@@ -320,7 +403,7 @@ mod bigtable {
         for code in FAILURES.into_iter().chain(["6"]) {
             let (address, requests) = serve(vec![status(code)]).await;
             always_fails(adapter(&address), &"1".into(), code).await?;
-            assert_eq!(requests.load(SeqCst), 4, "{code}");
+            assert_eq!(requests.lock().unwrap().len(), 4, "{code}");
         }
         let address = net::unreachable().to_string();
         always_fails(adapter(&address), &"1".into(), "unreachable").await
@@ -387,6 +470,6 @@ mod bigtable {
     async fn bigtable_unencodable_value_is_never_sent() {
         let (address, requests) = serve(vec![answer(matched(false))]).await;
         rejects_an_unencodable_value(adapter(&address), "1".into()).await;
-        assert_eq!(requests.load(SeqCst), 0);
+        assert_eq!(requests.lock().unwrap().len(), 0);
     }
 }

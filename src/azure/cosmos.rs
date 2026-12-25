@@ -4,6 +4,7 @@ use azure_core::http::{Etag, StatusCode};
 use azure_data_cosmos::{
     CosmosError,
     clients::ContainerClient,
+    models::ResponseHeaders,
     options::{ItemWriteOptions, Precondition},
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,10 @@ fn item_id(k: &Key) -> String {
         id @ ("." | "..") => format!("~{id}"),
         id => id.into(),
     }
+}
+/// Over Gateway 2.0 the driver sends a write with an empty ETag without a condition.
+fn version(headers: &ResponseHeaders) -> Option<Etag> {
+    headers.etag().filter(|v| !v.as_ref().is_empty()).cloned()
 }
 fn guard(v: &Etag) -> ItemWriteOptions {
     ItemWriteOptions::default().with_precondition(Precondition::IfMatch(v.clone()))
@@ -65,7 +70,7 @@ impl<T: Entity> Backend<T> for Cosmos {
             Err(e) if e.status().status_code() == StatusCode::NotFound => return Ok(None),
             Err(e) => return Err(Error::storage(e)),
         };
-        let v = r.headers().etag().ok_or(Error::Corrupt)?.clone();
+        let v = version(r.headers()).ok_or(Error::Corrupt)?;
         let row = r.into_model::<Row<T>>().map_err(Error::storage)?;
         Ok(Some((row.payload, v)))
     }

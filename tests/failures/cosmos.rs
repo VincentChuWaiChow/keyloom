@@ -26,6 +26,7 @@ const EMULATOR: &str = "127.0.0.1:8081";
 /// The SDK default. Only an injected fault can take this long.
 const PATIENT: Duration = Duration::from_secs(6);
 const THROTTLED: Fault = Refused(429, "x-ms-retry-after-ms: 1");
+const EMPTY_ETAG: Fault = Refused(200, "etag: ");
 
 #[derive(Clone, Copy, Debug)]
 enum Fault {
@@ -436,6 +437,9 @@ async fn malformed_row_is_an_error() {
         let result = score(&repo).await;
         assert!(result.as_ref().is_err_and(expected), "{case}: {result:?}");
     }
+    account.state().faults = [EMPTY_ETAG].into();
+    let result = score(&repo).await;
+    assert!(matches!(result, Err(Error::Corrupt)), "{result:?}");
 }
 
 /// The URL path of the SDK would lose `.` and `..`.
