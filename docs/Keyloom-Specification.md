@@ -90,7 +90,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 A candidate TencentDB deployment uses the MongoDB adapter. Check its server version, topology, TLS, shard key, unique constraints and write concern against the real endpoint. Matching a local MongoDB test is insufficient evidence for TencentDB.
 
-**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed.
+**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed. Firestore is the exception. It also answers `FAILED_PRECONDITION` when a customer-managed encryption key is unavailable, so replace and delete can then report a false conflict. The next read reports that failure as `Storage`.
 
 Do not retry a business mutation blindly after a timeout. Read back using a stable operation ID where the domain supplies one. Reconcile before applying another change. For Cosmos, check container existence and permissions independently because the adapter maps point-read HTTP 404 to absence. The host must redact provider diagnostics, tokens, credentials and sensitive keys.
 
@@ -142,7 +142,7 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | KL-10 | `aws::native_contract` and `aws::synthetic_contract` query 21 matches after one moves to another bracket. Expect exactly 20 distinct matches with two results per page. |
 | KL-11 | `skew_and_single_item_control` and `independent_events_spread_even_for_one_match`. Replay real traffic separately before selecting a production count. |
 
-To add a database, create `src/<provider>/<database>.rs`, declare it in the provider's `mod.rs`, add its SDK and feature to `Cargo.toml`, and call the shared contract from a test. CI finds the feature by itself and fails if it has no contract test. A new provider also needs a folder and one line in `src/lib.rs`. A local emulator needs an entry in `compose.yaml`, `scripts/test-local.sh` and `docker-acceptance.yml`. To remove a database, delete the same entries. No other adapter changes in either case. [ADR-0003](Keyloom-ADR-0003.md) explains the layout.
+To add a database, create `src/<provider>/<database>.rs`, declare it in the provider's `mod.rs`, add its SDK and feature to `Cargo.toml`, list the feature under its provider's feature, and call the shared contract from a test. CI finds the feature by itself and fails if no file under `tests/` is gated on it. A new provider also needs a folder, one line in `src/lib.rs`, and a provider feature that `managed` includes. A local emulator needs an entry in `compose.yaml`, or `compose.floci.yaml` for Floci, and in `scripts/test-local.sh` and `docker-acceptance.yml`. Add an arm to `examples/verify_managed.rs` and a row to the README table. To remove a database, delete the same entries. The source of the other adapters stays the same in either case. [ADR-0003](Keyloom-ADR-0003.md) explains the layout.
 
 A new backend must specify its physical key mapping, version lifecycle, error mapping and consistency assumptions. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
 
@@ -155,7 +155,7 @@ A new backend must specify its physical key mapping, version lifecycle, error ma
 | `docker compose config --quiet` | Compose parses the file without starting a service. |
 | Run the helper with `dynamodb` on a clean stack | Only DynamoDB starts. Both GSI layout tests execute. |
 | Run with `cosmos`, `firestore`, `bigtable`, `oracle` or `mongo` individually | The selected adapter's integration test runs alongside its in-process checks. |
-| Run without arguments | Six healthy services, nine in-process checks and nine service tests. No ignored tests in the contract target. |
+| Run without arguments | Six healthy services, ten in-process checks and nine service tests. No ignored tests in the contract target. |
 | Select `managed` or pass two arguments | Exit with status 2 before contacting Docker or Cargo. |
 | Fail startup | Display the service status and exit before testing. |
 

@@ -4,7 +4,7 @@
 //! transactions. Send every read and write of a table to the same cluster.
 use crate::{Backend, Entity, Error, Key, Result, nonce};
 use bigtable_rs::{
-    bigtable::BigTable,
+    bigtable::{BigTable, RoutingMetadata, read_rows::decode_read_rows_response_to_vec},
     google::bigtable::v2::{
         CheckAndMutateRowRequest, ColumnRange, Mutation, ReadRowsRequest, RowFilter, RowSet,
         ValueRange,
@@ -14,6 +14,9 @@ use bigtable_rs::{
         value_range::{EndValue, StartValue},
     },
 };
+#[cfg(feature = "bigtable-emulator")]
+use gcloud_sdk as _; // The tests create tables with it.
+use tonic::Request;
 
 const PAYLOAD: &[u8] = b"payload";
 const REV: &[u8] = b"rev";
@@ -61,8 +64,8 @@ impl Bigtable {
             end_qualifier: None,
         })
     }
-    /// Matches when the newest rev is `v`. The limit comes first, otherwise an older version that
-    /// garbage collection has not removed yet would match.
+    /// Matches when the newest rev is `v`. Every write clears the family, so older versions should
+    /// not exist. If one does, the limit stops it from matching.
     fn current(&self, v: &str) -> Option<RowFilter> {
         chain([
             Filter::ColumnRangeFilter(ColumnRange {
@@ -124,25 +127,40 @@ impl Bigtable {
 impl<T: Entity> Backend<T> for Bigtable {
     type Version = String;
     async fn read(&self, k: &Key) -> Result<Option<(T, String)>> {
-        let rows = self
+        let request = ReadRowsRequest {
+            table_name: self.table.clone(),
+            app_profile_id: self.app_profile.clone(),
+            rows: Some(RowSet {
+                row_keys: vec![row_key(k)],
+                row_ranges: vec![],
+            }),
+            filter: chain([self.owned(), Filter::CellsPerColumnLimitFilter(1)]),
+            rows_limit: 1,
+            ..Default::default()
+        };
+        let route = request.get_routing_header().parse();
+        let mut request = Request::new(request);
+        request
+            .metadata_mut()
+            .insert("x-goog-request-params", route.map_err(Error::storage)?);
+        // The service may split a large row over several messages. `BigTable::read_rows` decodes
+        // each message alone and fails on such a row, so collect the chunks first.
+        let mut messages = self
             .client
             .clone()
-            .read_rows(ReadRowsRequest {
-                table_name: self.table.clone(),
-                app_profile_id: self.app_profile.clone(),
-                rows: Some(RowSet {
-                    row_keys: vec![row_key(k)],
-                    row_ranges: vec![],
-                }),
-                filter: chain([self.owned(), Filter::CellsPerColumnLimitFilter(1)]),
-                rows_limit: 1,
-                ..Default::default()
-            })
+            .get_client()
+            .read_rows(request)
             .await
-            .map_err(Error::storage)?;
-        let Some((_, cells)) = rows.into_iter().next() else {
+            .map_err(Error::storage)?
+            .into_inner();
+        let mut chunks = vec![];
+        while let Some(m) = messages.message().await.map_err(Error::storage)? {
+            chunks.extend(m.chunks);
+        }
+        let Some(row) = decode_read_rows_response_to_vec(chunks).into_iter().next() else {
             return Ok(None);
         };
+        let (_, cells) = row.map_err(Error::storage)?;
         let (mut body, mut rev) = (None, None);
         for cell in cells {
             match cell.qualifier.as_slice() {
@@ -177,4 +195,11 @@ impl<T: Entity> Backend<T> for Bigtable {
             .then_some(())
             .ok_or(Error::Conflict)
     }
+}
+
+/// The row key is a stored format. Changing it is a data migration.
+#[test]
+fn stored_row_key() {
+    let k = Key::new("M-1042", "MATCH").unwrap();
+    assert_eq!(row_key(&k), b"M-1042#MATCH");
 }

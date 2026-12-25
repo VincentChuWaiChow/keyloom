@@ -47,5 +47,10 @@ pub async fn contract<B: Backend<Match>>(repo: &Repository<Match, B>) -> Result<
     // Delete and recreate must not make stale tokens valid again.
     assert!(matches!(repo.delete(&fresh).await, Err(Error::Conflict)));
     let last = repo.get(&k).await?.unwrap();
+    repo.delete(&last).await?;
+    // A version counter that starts again at one would accept this token.
+    repo.create(&game).await?;
+    assert!(matches!(repo.delete(&last).await, Err(Error::Conflict)));
+    let last = repo.get(&k).await?.unwrap();
     repo.delete(&last).await
 }

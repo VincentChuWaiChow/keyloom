@@ -8,10 +8,10 @@ use gcloud_sdk::{
         precondition::ConditionType, value::ValueType, write::Operation,
     },
     prost_types::Timestamp,
-    tonic::{Code, Status},
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use tonic::{Code, Status};
 
 /// Enterprise edition stores documents of up to 16 MiB. The client's default of 4 MB would accept
 /// writes it cannot read back.
@@ -72,7 +72,8 @@ impl Firestore {
         self.client.get().commit(request).await.map(|_| ())
     }
 }
-/// The token is stale or the document is gone.
+/// Normally the token is stale or the document is gone. An unavailable customer-managed encryption
+/// key gives the same code. The next read then reports it as `Storage`.
 fn failure(s: Status) -> Error {
     match s.code() {
         Code::FailedPrecondition | Code::NotFound => Error::Conflict,
@@ -145,4 +146,11 @@ impl<T: Entity> Backend<T> for Firestore {
         .await
         .map_err(failure)
     }
+}
+
+/// The document name is a stored format. Changing it is a data migration.
+#[test]
+fn stored_document_name() {
+    let k = Key::new("M-1042", "MATCH").unwrap();
+    assert_eq!(document_id(&k), "cbc26dc4#M-1042#MATCH");
 }

@@ -97,9 +97,11 @@ The in-memory adapter uses a mutex and JSON and has no persistence. For Oracle N
 CREATE TABLE Matches (pk STRING, id STRING, payload STRING, PRIMARY KEY (SHARD(pk), id))
 ```
 
-For Firestore, build the client with the `gcloud-sdk` crate and pass the full database name, `projects/{project}/databases/{database}`. Exempt the collection from automatic indexing, because an index on `payload` only adds cost. The key is readable in the document name, so keep personal data out of it. Standard edition limits a document to 1 MiB.
+[examples/verify_managed.rs](examples/verify_managed.rs) builds the clients for both Google databases. Use the same `gcloud-sdk` (0.34) or `bigtable_rs` (0.5) version as Keyloom, because the constructors take their types.
 
-For Bigtable, build the client with the `bigtable_rs` crate and set a timeout, because it has none by default. Create the table first and give each entity type its own column family. Conditional writes need an app profile with single-cluster routing and single-row transactions, and every client of the table must use the same cluster. Never put an age-based garbage collection rule on the family, because it deletes live records. Rows are stored in key order, so sequential partition keys load one node.
+For Firestore, build the client with the `gcloud-sdk` crate. Pass the full database name, `projects/{project}/databases/{database}`, both to `GoogleApi::from_function` as the resource prefix and to `Firestore::new`. Set a timeout with `with_request_timeouts`, because the client has none by default. Exempt the collection from automatic indexing, because an index on `payload` only adds cost. The key is readable in the document name, so keep personal data out of it. Standard edition limits a document to 1 MiB.
+
+For Bigtable, build the client with the `bigtable_rs` crate and set a timeout, because it has none by default either. Pass the short table ID, not the full resource name. Create the table first and give each entity type its own column family. Check at startup that the family exists, because reading an unknown family can look like a missing record. The key is readable in the row key, so keep personal data out of it. Conditional writes need an app profile with single-cluster routing and single-row transactions, and every client of the table must use the same cluster. Never put an age-based garbage collection rule on the family, because it deletes live records. Rows are stored in key order, so sequential partition keys load one node.
 
 ```sh
 gcloud bigtable instances tables create matches --instance=INSTANCE --column-families=match:maxversions=1

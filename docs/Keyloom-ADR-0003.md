@@ -40,7 +40,9 @@ MongoDB is a protocol. Atlas, Amazon DocumentDB, Azure DocumentDB, TencentDB for
 
 ### Clients that send a write once
 
-If a create succeeds and its answer is lost, a client that resends it gets "already exists". The caller then sees a conflict that never happened. The `firestore` crate did this in testing with its default settings. The Firestore adapter therefore uses the generated client in `gcloud-sdk`, and the Bigtable adapter uses `bigtable_rs`. Neither resends a request. A test for each adapter loses the answer on purpose and checks that the caller gets `Storage`.
+If a create succeeds and its answer is lost, a client that resends it gets "already exists". The caller then sees a conflict that never happened. The `firestore` crate did this in testing with its default settings. The Firestore adapter therefore uses the generated client in `gcloud-sdk`, and the Bigtable adapter uses `bigtable_rs`. Neither resends a request in the locked versions. A test for each adapter loses the answer on purpose, both with a broken connection and with `UNAVAILABLE`, and checks that the caller gets `Storage`.
+
+The Bigtable adapter does not use the `read_rows` method of `bigtable_rs` 0.5.0. That method decodes each response message alone, but the service may split one row over several messages. The adapter collects them first, so a large record stays readable.
 
 The cost is that Firestore's `ABORTED`, which means contention, also reaches the caller as `Storage`. Retrying is the application's decision, as in the rest of the contract.
 

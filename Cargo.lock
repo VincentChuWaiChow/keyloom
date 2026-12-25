@@ -2347,6 +2347,7 @@ dependencies = [
  "azure_data_cosmos",
  "bigtable_rs",
  "gcloud-sdk",
+ "h2",
  "mongodb",
  "oracle-nosql-rust-sdk",
  "serde",
@@ -2354,6 +2355,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "tonic",
  "uuid",
 ]
 

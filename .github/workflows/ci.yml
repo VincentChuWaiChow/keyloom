@@ -65,7 +65,7 @@ jobs:
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
   # Every feature that switches on part of an SDK is linted alone, so a new adapter needs
-  # no edit here. An adapter without a contract test fails the job.
+  # no edit here. An adapter that no test is gated on fails the job.
   list-features:
     name: List features
     runs-on: ubuntu-24.04
