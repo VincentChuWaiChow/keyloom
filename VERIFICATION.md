@@ -98,17 +98,18 @@ CI starts no database and contacts no managed service. The integration results i
 
 25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB, Cosmos DB, Oracle NoSQL and MongoDB from [compose.yaml](compose.yaml)
 
-`tests/failures/` covers KL-06 for every adapter. 42 tests need no database and 5 ignored tests need the local engines. All 47 passed. With the adapters from commit da2ad5f, 11 of them fail.
+`tests/failures/` covers KL-06 for every adapter. 43 tests need no database and 5 ignored tests need the local engines. All 48 passed. With the adapters from commit da2ad5f, 12 of them fail.
 
 | Finding on those adapters | Seen on | Result now |
 |---|---|---|
 | DynamoDB: a committed create, replace or delete whose response was lost came back as `Conflict`, because the SDK resent it | DynamoDB Local | `Storage` |
 | Cosmos DB: the same | vNext emulator | `Storage` |
 | Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
+| Cosmos DB: a record with the id `.` or `..` could be created but not read. With `..`, `Backend::write` accepted a stale version and `Backend::remove` deleted the whole container | vNext emulator | Both ids work like any other. A record that was stored earlier under such an id stays unreadable |
 | Oracle NoSQL: a row without a value read as absent. A row with an empty version gave a snapshot whose replace and delete were unconditional. | Scripted replies only | `Corrupt` |
 | Firestore: a replace or delete that was rejected during a brief outage came back as `Conflict`, although the caller's version was still current | Scripted replies only | `Storage` |
 
-The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 42 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 43 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
 
 ```sh
 cargo test --locked --all-features --test failures
@@ -164,6 +165,6 @@ EP_TEST_RESOURCE=ep_test_matches EP_CONFIRM=aws/ep_test_matches \
   cargo run --locked --features managed --example verify_managed -- aws
 ```
 
-Change the provider in both positions for the other rows. The runner emits a unique probe ID and removes that record on success. A failure or 120-second timeout can leave the record behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All six missing-configuration paths were tested. No positive live run took place.
+Change the provider in both positions for the other rows. The runner emits a unique probe ID. It writes records with that partition key and the ids `MATCH`, `.` and `..`, and removes them on success. A failure or 120-second timeout can leave them behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All six missing-configuration paths were tested. No positive live run took place.
 
 A successful result only covers the selected endpoint's single-item behavior. Record the vetted target identity, engine version, region, client settings, source digest, time and exit status. Separately validate real GSI propagation, managed failover, security controls, load and fault recovery against your workload's acceptance criteria before production release.

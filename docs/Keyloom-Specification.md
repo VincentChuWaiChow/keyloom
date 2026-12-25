@@ -84,7 +84,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 |---|---|---|---|
 | Memory | Key pair, JSON string | Fresh UUID under one mutex | Process-local |
 | DynamoDB | String `pk` and `id`, JSON string `payload`, optional index attributes | Absence check on create, UUID `rev` equality on replace and delete | Strong point read, eventual GSI |
-| Azure Cosmos DB for NoSQL | `/pk` partition path, string `id`, nested `payload` | Create item, then ETag with If-Match | Client and account policy |
+| Azure Cosmos DB for NoSQL | `/pk` partition path, string `id`, nested `payload`. The ids `.` and `..` are stored as `~.` and `~..` | Create item, then ETag with If-Match | Client and account policy |
 | Firestore in Native mode | One document per record, named by a hash prefix and both key parts, with JSON string `payload` and UUID `rev` | Precondition `exists = false` on create, then `update_time` equality. The new `rev` makes every write change `update_time` | Strong |
 | Bigtable | Row key `partition#id`, cells `payload` (JSON) and `rev` (UUID) in one column family | `CheckAndMutateRow`: no cell in the family on create, then equality with the newest `rev` | Strong when all traffic uses one cluster |
 | Oracle NoSQL | String columns `pk`, `id`, `payload`. Primary key `(SHARD(pk), id)` | `if_absent` then native row version | Absolute consistency requested |
@@ -136,7 +136,7 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | Requirement | Evidence or acceptance check |
 |---|---|
 | KL-01 | Build with no features and with all features. Compile the managed example and run the tournament example. |
-| KL-02 | `reject_ambiguous_or_unbounded_keys` and `corrupted_identity_does_not_escape_repository` |
+| KL-02 | `reject_ambiguous_or_unbounded_keys` and `corrupted_identity_does_not_escape_repository`. The shared contract also stores records with the ids `.` and `..`. |
 | KL-03–05 | Shared test in `tests/support/mod.rs` against each selected adapter. Exactly one writer wins each race. Stale snapshots fail after deletion and recreation. |
 | KL-06 | `tests/failures/` scripts denied access, invalid payloads, unreachable endpoints and lost responses for every adapter without a database. Run it with `--all-features`, because the Cosmos and Bigtable cases need their emulator features. Its ignored tests repeat the lost responses against the local DynamoDB, Cosmos, Oracle and MongoDB engines, and delete a Cosmos container. The contract tests repeat them against the Firestore and Bigtable emulators. `scripts/test-local.sh` runs all of these. Denied access and ambiguous timeouts on a managed service remain deployment checks. |
 | KL-07–08 | `tournament_golden_keys` and `aws::cannot_overwrite_metadata` |

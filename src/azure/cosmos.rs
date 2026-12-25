@@ -15,6 +15,14 @@ struct Row<T> {
     id: String,
     payload: T,
 }
+/// The SDK puts the id into a URL path, which drops `.` and `..`. The request would then miss the
+/// item, and with `..` a delete would remove the container. `~` cannot occur in a key.
+fn item_id(k: &Key) -> String {
+    match k.id() {
+        id @ ("." | "..") => format!("~{id}"),
+        id => id.into(),
+    }
+}
 fn guard(v: &Etag) -> ItemWriteOptions {
     ItemWriteOptions::default().with_precondition(Precondition::IfMatch(v.clone()))
 }
@@ -50,7 +58,7 @@ impl<T: Entity> Backend<T> for Cosmos {
     async fn read(&self, k: &Key) -> Result<Option<(T, Etag)>> {
         let r = match self
             .0
-            .read_item(k.partition().to_owned(), k.id(), None)
+            .read_item(k.partition().to_owned(), &item_id(k), None)
             .await
         {
             Ok(r) => r,
@@ -62,20 +70,21 @@ impl<T: Entity> Backend<T> for Cosmos {
         Ok(Some((row.payload, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Etag>) -> Result<()> {
+        let id = item_id(k);
         let data = Row {
             pk: k.partition().into(),
-            id: k.id().into(),
+            id: id.clone(),
             payload: t,
         };
         match expected {
             Some(v) => {
                 self.0
-                    .replace_item(k.partition().to_owned(), k.id(), data, Some(guard(v)))
+                    .replace_item(k.partition().to_owned(), &id, data, Some(guard(v)))
                     .await
             }
             None => {
                 self.0
-                    .create_item(k.partition().to_owned(), k.id(), data, None)
+                    .create_item(k.partition().to_owned(), &id, data, None)
                     .await
             }
         }
@@ -90,7 +99,7 @@ impl<T: Entity> Backend<T> for Cosmos {
     }
     async fn remove(&self, k: &Key, v: &Etag) -> Result<()> {
         self.0
-            .delete_item(k.partition().to_owned(), k.id(), Some(guard(v)))
+            .delete_item(k.partition().to_owned(), &item_id(k), Some(guard(v)))
             .await
             .map_err(failure)?;
         Ok(())

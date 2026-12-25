@@ -9,7 +9,7 @@ use azure_data_cosmos::{
     models::ContainerProperties,
     options::{BinaryEncodingOptions, ConnectionPoolOptions},
 };
-use keyloom::{Entity, Error, Key, Repository, Result, Snapshot, azure::cosmos::Cosmos};
+use keyloom::{Backend, Entity, Error, Key, Repository, Result, Snapshot, azure::cosmos::Cosmos};
 use serde_json::json;
 use std::{
     collections::VecDeque,
@@ -49,7 +49,8 @@ struct State {
     row: Option<Vec<u8>>,
     etag: String,
     faults: VecDeque<Fault>,
-    requests: usize,
+    /// One path for each item request.
+    paths: Vec<String>,
     write_region: Option<SocketAddr>,
     /// Lists this account as the second write region.
     failover: bool,
@@ -70,7 +71,7 @@ impl State {
             ("DELETE", _) => self.row = None,
             _ => self.row = Some(body),
         }
-        self.etag = self.requests.to_string();
+        self.etag = self.paths.len().to_string();
         (200, vec![])
     }
 }
@@ -144,7 +145,7 @@ impl Account {
                 _ => (304, vec![]),
             }
         } else {
-            state.requests += 1;
+            state.paths.push(path.into());
             let fault = state.faults.pop_front();
             if let Some(Refused(status, header)) = fault {
                 extra = format!("{header}\r\n");
@@ -437,13 +438,44 @@ async fn malformed_row_is_an_error() {
     }
 }
 
+/// The URL path of the SDK would lose `.` and `..`.
+#[tokio::test]
+async fn dot_ids_address_an_item() -> Result<()> {
+    let account = Account::default();
+    let repo = account.repo(PATIENT).await;
+    let db = repo.backend();
+    for id in [".", ".."] {
+        let key = Key::new("M-1042", id)?;
+        // A stored format. Changing it is a data migration.
+        let name = format!("~{id}");
+        let assert_stored_name = || {
+            let row = account.state().row.clone().unwrap();
+            let row: serde_json::Value = serde_json::from_slice(&row).unwrap();
+            assert_eq!(row["id"], name);
+        };
+        db.write(&key, &sample(), None).await?;
+        assert_stored_name();
+        let (_, v): (Match, _) = db.read(&key).await?.unwrap();
+        db.write(&key, &sample(), Some(&v)).await?;
+        assert_stored_name();
+        let (_, v): (Match, _) = db.read(&key).await?.unwrap();
+        Backend::<Match>::remove(db, &key, &v).await?;
+        assert!(account.state().row.is_none());
+        let items = "/dbs/db/colls/matches/docs";
+        let item = format!("{items}/{name}");
+        let paths = std::mem::take(&mut account.state().paths);
+        assert_eq!(paths, [items, &item, &item, &item, &item]);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn value_that_cannot_be_encoded_is_not_sent() {
     let account = Account::default();
     let repo = Repository::new(Cosmos(account.repo(PATIENT).await.backend().0.clone()));
     let result = repo.create(&Unencodable::new()).await;
     assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
-    assert_eq!(account.state().requests, 0);
+    assert!(account.state().paths.is_empty());
 }
 
 #[tokio::test]
@@ -466,7 +498,7 @@ async fn rejection_after_a_refused_connection_is_a_storage_error() -> Result<()>
     account.state().row = Some(vec![]);
     let result = account.repo(PATIENT).await.create(&sample()).await;
     assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
-    assert_eq!(account.state().requests, 1);
+    assert_eq!(account.state().paths.len(), 1);
     Ok(())
 }
 
