@@ -7,27 +7,46 @@ description = "Typed, conditional entity persistence with explicit access paths"
 
 [features]
 default = []
-managed = ["dynamodb","cosmos","azure_data_cosmos/key_auth","oracle","mongo"]
-emulator = ["cosmos", "azure_data_cosmos/key_auth", "azure_data_cosmos/control_plane"]
+
+# One feature per database. Applications should enable these.
+bigtable = ["dep:bigtable_rs", "dep:tonic"]
+cosmos = ["dep:azure_data_cosmos", "dep:azure_core"]
 dynamodb = ["dep:aws-sdk-dynamodb"]
-cosmos = ["dep:azure_data_cosmos","dep:azure_core"]
+firestore = ["dep:gcloud-sdk", "gcloud-sdk/google-firestore-v1", "dep:tonic"]
 mongo = ["dep:mongodb"]
-oracle = ["dep:oracle-nosql-rust-sdk"]
+oracle-nosql = ["dep:oracle-nosql-rust-sdk"]
+
+# Every database of one provider. These grow when an adapter is added.
+aws = ["dynamodb"]
+azure = ["cosmos"]
+gcp = ["bigtable", "firestore"]
+oracle = ["oracle-nosql"]
+
+# For this repository's own checks.
+bigtable-emulator = ["bigtable", "dep:gcloud-sdk", "gcloud-sdk/google-bigtable-admin-v2"]
+cosmos-emulator = ["cosmos", "azure_data_cosmos/key_auth", "azure_data_cosmos/control_plane"]
+managed = ["aws", "azure", "azure_data_cosmos/key_auth", "gcp", "mongo", "oracle"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 aws-sdk-dynamodb = { version = "1", optional = true }
 azure_data_cosmos = { version = "1", optional = true }
 azure_core = { version = "1", optional = true }
+# Both Google clients must send a write once. Check for new retries before updating them.
+bigtable_rs = { version = "0.5", optional = true }
+gcloud-sdk = { version = "0.34", default-features = false, features = ["auth-default-crypto", "tls-webpki-roots"], optional = true }
 mongodb = { version = "3", optional = true }
 oracle-nosql-rust-sdk = { version = "0.1.5", optional = true }
+# Without a TLS choice here, the Firestore client panics in an application that also enables ring.
+tonic = { version = "0.14", default-features = false, features = ["tls-aws-lc"], optional = true }
 
 [dev-dependencies]
-tokio = {version="1", features=["macros", "rt-multi-thread", "time"]}
+h2 = "0.4"
+tokio = {version="1", features=["io-util", "macros", "net", "rt-multi-thread", "time"]}
 
 [profile.dev]
 debug = 0

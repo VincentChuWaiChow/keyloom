@@ -2,7 +2,7 @@
 
 18 December 2026 · Docker acceptance added 25 December 2026 · Rust 1.100.1 · Linux x86-64
 
-**All 13 contract tests passed against the four Docker services on 25 December 2026, with none ignored.** The earlier host run on 18 December passed 12 of 13 and omitted Cosmos. The Rust example in the specification also passed as a separate, temporary smoke test. Formatting, Clippy with warnings denied, and a byte comparison of the tournament output passed. No managed service was tested.
+**All 20 contract tests passed against the six Docker services on 25 December 2026, with none ignored.** See [Provider layout and Google Cloud](#provider-layout-and-google-cloud). An earlier run that day, before Google Cloud was added, passed all 13 on four services. The host run on 18 December passed 12 of 13 and omitted Cosmos. The Rust example in the specification also passed as a separate, temporary smoke test. Formatting, Clippy with warnings denied, and a byte comparison of the tournament output passed. No managed service was tested.
 
 The table below records the 18 December host run, without Docker.
 
@@ -38,7 +38,28 @@ The tests hold no cloud credentials and every database endpoint is a loopback ad
 
 ### Floci
 
-[Floci](https://floci.io) provides independent reimplementations of cloud APIs. `scripts/test-local.sh floci` runs the DynamoDB, Cosmos and Oracle contracts against the images in [compose.floci.yaml](compose.floci.yaml). Oracle uses the SDK's Cloudsim mode there, because Floci emulates the cloud API and the vendor container serves the on-premises one. Floci has no Tencent equivalent, so MongoDB has no Floci run. A Floci pass is a second opinion on the adapter's request handling. It is weaker evidence than the vendor's own image and is no evidence for the managed service.
+[Floci](https://floci.io) provides independent reimplementations of cloud APIs. `scripts/test-local.sh floci` runs the DynamoDB, Cosmos, Firestore and Oracle contracts against the images in [compose.floci.yaml](compose.floci.yaml). Oracle uses the SDK's Cloudsim mode there, because Floci emulates the cloud API and the vendor container serves the on-premises one. Floci has no Tencent equivalent and does not implement Bigtable data calls, so MongoDB and Bigtable have no Floci run. A Floci pass is a second opinion on the adapter's request handling. It is weaker evidence than the vendor's own image and is no evidence for the managed service.
+
+## Provider layout and Google Cloud
+
+[Run 51822992510](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510) on 25 December 2026 repeated the Docker acceptance run for commit `2efa0aa`, after the adapters moved to provider modules and Firestore and Bigtable were added. It used the same kind of runner and rustc 1.100.1. The Compose files at that commit pin every image by digest.
+
+| Helper argument | Contract test result | Healthy services | Evidence |
+|---|---|---|---|
+| `dynamodb` | 11 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037196) |
+| `cosmos` | 9 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037202) |
+| `firestore` | 11 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214036910) |
+| `bigtable` | 11 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037185) |
+| `oracle` | 9 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037172) |
+| `mongo` | 9 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037119) |
+| none, all six together | 20 passed, 0 failed, 0 ignored | 6 of 6 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037311) |
+| `floci` | 16 passed, 0 failed, 0 ignored | 4 of 4 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992510/job/160214037219) |
+
+Eleven of the 20 tests need no database, and nine are integration tests. Firestore and Bigtable ran on Google's own emulators from `google-cloud-cli:596.0.2-emulators`. Firestore also ran on Floci 0.16.0.
+
+The [CI run](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51822992533) for the same commit passed. It lints each of the nine features that enable part of an SDK alone.
+
+No managed Google Cloud service was contacted. The Bigtable emulator ignores app profiles. Neither emulator reproduces permissions, quotas, production contention or failover. Two cases that no emulator produces were tested against a small server inside the test: a Bigtable row split over several messages, and a Firestore failure that uses the code of a stale token. Which code managed Firestore returns when a guarded document is missing is unknown. The adapter accepts both candidates.
 
 ## Docker development bundle
 
@@ -53,7 +74,7 @@ The new [Compose definition](compose.yaml) starts only local services. See [loca
 | Docker runtime | Not run on 18 December, because the workspace had no accessible Docker daemon. Passed on 25 December, see [Docker acceptance run](#docker-acceptance-run). |
 | Cosmos and managed services | No service run on 18 December. Cosmos passed in the Docker acceptance run. Managed services remain untested. |
 
-See [the recorded checks](evidence/compose-checks.json) and [host test results](evidence/host-development.txt). To repeat the Docker acceptance run on a clean local engine, execute `bash scripts/test-local.sh`, confirm 13 passing tests with zero ignored and check `docker compose ps` for four healthy services.
+See [the recorded checks](evidence/compose-checks.json) and [host test results](evidence/host-development.txt). To repeat the Docker acceptance run on a clean local engine, execute `bash scripts/test-local.sh`, confirm that no test failed or was ignored and check `docker compose ps` for six healthy services.
 
 ## Continuous integration
 
@@ -75,7 +96,7 @@ CI starts no database and contacts no managed service. The integration results i
 
 ## How to interpret the evidence
 
-The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. The source modules under `src/` match the input byte for byte. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.
+The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. On 18 December the source modules under `src/` matched the input byte for byte. They have moved and changed since. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.
 
 Input verification archive SHA-256 is `6635e97c9c53017b0e816ff7e55be3f2e76d0774dff042a0eeb7766b3b0d2006`. The new [results](evidence/results.json) distinguish the fresh run from historical evidence. Paths to temporary build directories have been removed from the new logs.
 
@@ -88,6 +109,8 @@ Use the versions above or document replacements. Start disposable services on lo
 | DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws::` |
 | MongoDB | Standalone on 27018 | `mongo_contract` |
 | Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos_local_contract` |
+| Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `gcp::firestore` |
+| Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `gcp::bigtable` |
 | Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle_local_contract` |
 
 ```sh
@@ -96,7 +119,7 @@ cargo test --locked --all-features --test contract -- --ignored --nocapture --sk
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-The second command reproduces the four integration tests from the 18 December host run. On an appropriate emulator runner, remove the skip flag for all five. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the five integration tests.
+The second command runs every integration test except Cosmos. On an appropriate emulator runner, remove the skip flag. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the integration tests.
 
 ## Managed verification runner
 
@@ -108,6 +131,8 @@ Each command requires `EP_TEST_RESOURCE` and a matching `EP_CONFIRM` value. The 
 |---|---|---|
 | `aws` | Dedicated DynamoDB table with pk and id as string keys | AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN from a temporary session |
 | `azure` | Container partitioned on /pk in an isolated public Azure test account | EP_AZURE_ACCOUNT, EP_AZURE_KEY, EP_AZURE_REGION, EP_DATABASE. Key authentication must be available. Do not enable it on an existing restricted account for this test. |
+| `gcp-firestore` | Firestore collection in a Native mode database | GOOGLE_APPLICATION_CREDENTIALS, EP_GCP_PROJECT and EP_DATABASE, for example `(default)` |
+| `gcp-bigtable` | Bigtable table with one column family | GOOGLE_APPLICATION_CREDENTIALS, EP_GCP_PROJECT, EP_GCP_INSTANCE, EP_GCP_FAMILY and EP_GCP_APP_PROFILE. The profile needs single-cluster routing and single-row transactions. The runner stops if BIGTABLE_EMULATOR_HOST is set. |
 | `oci` | Oracle NoSQL table with shard key pk and second primary-key field id | EP_OCI_REGION, EP_OCI_CONFIG as an absolute mounted path, EP_OCI_PROFILE, EP_OCI_COMPARTMENT |
 | `tencent` | TencentDB collection using _id for identity | EP_DATABASE and EP_MONGO_URI with verified TLS, appropriate CA and driver options for that cluster. The runner requests majority acknowledgement. The URI must be independently confirmed as TencentDB. |
 
@@ -118,6 +143,6 @@ EP_TEST_RESOURCE=ep_test_matches EP_CONFIRM=aws/ep_test_matches \
   cargo run --locked --features managed --example verify_managed -- aws
 ```
 
-Change the provider in both positions for the other rows. The runner emits a unique probe ID and removes that record on success. A failure or 120-second timeout can leave the record behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All four missing-configuration paths were tested. No positive live run took place.
+Change the provider in both positions for the other rows. The runner emits a unique probe ID and removes that record on success. A failure or 120-second timeout can leave the record behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All six missing-configuration paths were tested. No positive live run took place.
 
 A successful result only covers the selected endpoint's single-item behavior. Record the vetted target identity, engine version, region, client settings, source digest, time and exit status. Separately validate real GSI propagation, managed failover, security controls, load and fault recovery against your workload's acceptance criteria before production release.

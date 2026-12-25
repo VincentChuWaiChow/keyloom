@@ -90,7 +90,7 @@ impl Index {
     #[cfg(feature = "dynamodb")]
     pub fn requests(
         self,
-        db: &keyloom::dynamodb::Dynamo<Match>,
+        db: &keyloom::aws::dynamodb::Dynamo<Match>,
         group: &Group,
     ) -> Result<Vec<aws_sdk_dynamodb::operation::query::builders::QueryFluentBuilder>> {
         use aws_sdk_dynamodb::types::AttributeValue;

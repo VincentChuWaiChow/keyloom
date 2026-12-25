@@ -21,7 +21,7 @@ The crate has no query language, cross-cloud transaction, automatic index provis
 
 ## 2. Public Rust contract
 
-**KL-01 · Packaging.** Both the Cargo package and Rust import are `keyloom`. The default feature set includes the memory backend and key helpers with no cloud SDK. Enable `dynamodb`, `cosmos`, `oracle` or `mongo` as required. The `emulator` feature adds Cosmos test support. The `managed` feature builds all adapters for the opt-in verification example. Publishing is disabled.
+**KL-01 · Packaging.** Both the Cargo package and Rust import are `keyloom`. The default feature set includes the memory backend and key helpers with no cloud SDK. Adapters live in `keyloom::<provider>::<database>` and are enabled one at a time with `dynamodb`, `cosmos`, `firestore`, `bigtable`, `oracle-nosql` or `mongo`. The features `aws`, `azure`, `gcp` and `oracle` enable every adapter of that provider. `mongo` is a protocol, not a provider, and stays at the crate root. The `cosmos-emulator` and `bigtable-emulator` features add test support. The `managed` feature builds all adapters for the opt-in verification example. Publishing is disabled.
 
 **KL-02 · Identity.** An entity implements `Serialize + DeserializeOwned + Send + Sync` and returns `Result<Key>` from `key(&self)`. The key is the ordered pair `(partition, id)`. Each component must contain 1–128 bytes from `A-Z a-z 0-9 . _ -`. Values are case-sensitive. Empty values, spaces, delimiter characters and non-ASCII bytes fail with `InvalidKey`. Display names belong in the payload. Tenant-local identifiers must include an unambiguous scope or use separately authorized storage.
 
@@ -83,6 +83,8 @@ The example uses assertions for an isolated fixture. Application code must decid
 | Memory | Key pair, JSON string | Fresh UUID under one mutex | Process-local |
 | DynamoDB | String `pk` and `id`, JSON string `payload`, optional index attributes | Absence check on create, UUID `rev` equality on replace and delete | Strong point read, eventual GSI |
 | Azure Cosmos DB for NoSQL | `/pk` partition path, string `id`, nested `payload` | Create item, then ETag with If-Match | Client and account policy |
+| Firestore in Native mode | One document per record, named by a hash prefix and both key parts, with JSON string `payload` and UUID `rev` | Precondition `exists = false` on create, then `update_time` equality. The new `rev` makes every write change `update_time` | Strong |
+| Bigtable | Row key `partition#id`, cells `payload` (JSON) and `rev` (UUID) in one column family | `CheckAndMutateRow`: no cell in the family on create, then equality with the newest `rev` | Strong when all traffic uses one cluster |
 | Oracle NoSQL | String columns `pk`, `id`, `payload`. Primary key `(SHARD(pk), id)` | `if_absent` then native row version | Absolute consistency requested |
 | MongoDB protocol | `_id = partition#id`, BSON `payload`, UUID `rev` | Insert, then filter on both `_id` and `rev` | Client and deployment policy |
 
@@ -140,18 +142,20 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | KL-10 | `aws::native_contract` and `aws::synthetic_contract` query 21 matches after one moves to another bracket. Expect exactly 20 distinct matches with two results per page. |
 | KL-11 | `skew_and_single_item_control` and `independent_events_spread_even_for_one_match`. Replay real traffic separately before selecting a production count. |
 
+To add a database, create `src/<provider>/<database>.rs`, declare it in the provider's `mod.rs`, add its SDK and feature to `Cargo.toml`, list the feature under its provider's feature, and call the shared contract from a test. CI finds the feature by itself and fails if no file under `tests/` is gated on it. A new provider also needs a folder, one line in `src/lib.rs`, and a provider feature that `managed` includes. A local emulator needs an entry in `compose.yaml`, or `compose.floci.yaml` for Floci, and in `scripts/test-local.sh` and `docker-acceptance.yml`. Add an arm to `examples/verify_managed.rs` and a row to the README table. To remove a database, delete the same entries. The source of the other adapters stays the same in either case. [ADR-0003](Keyloom-ADR-0003.md) explains the layout.
+
 A new backend must specify its physical key mapping, version lifecycle, error mapping and consistency assumptions. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
 
 ## 7. Local development contract
 
-**KL-12 · Reproducible service setup.** The project must support each database separately and all four together using the Compose file in the repository root. Every service must have a digest-pinned image, a readiness check and exactly one published loopback port. The local runner must use only the selected database features and must return a failing exit status on invalid arguments, a readiness timeout or a failed test. It must never invoke the managed verification example or use cloud credentials.
+**KL-12 · Reproducible service setup.** The project must support each database separately and all six together using the Compose file in the repository root. Every service must have a digest-pinned image, a readiness check and exactly one published loopback port. The local runner must use only the selected database features and must return a failing exit status on invalid arguments, a readiness timeout or a failed test. It must never invoke the managed verification example or use cloud credentials.
 
 | Acceptance case | Expected result |
 |---|---|
 | `docker compose config --quiet` | Compose parses the file without starting a service. |
 | Run the helper with `dynamodb` on a clean stack | Only DynamoDB starts. Both GSI layout tests execute. |
-| Run with `cosmos`, `oracle` or `mongo` individually | The selected adapter's integration test runs alongside its in-process checks. |
-| Run without arguments | Four healthy services, eight in-process checks and five service tests. No ignored tests in the contract target. |
+| Run with `cosmos`, `firestore`, `bigtable`, `oracle` or `mongo` individually | The selected adapter's integration test runs alongside its in-process checks. |
+| Run without arguments | Six healthy services. Every in-process check and service test passes, and none is ignored. |
 | Select `managed` or pass two arguments | Exit with status 2 before contacting Docker or Cargo. |
 | Fail startup | Display the service status and exit before testing. |
 

@@ -36,12 +36,17 @@ pub async fn contract<B: Backend<Match>>(repo: &Repository<Match, B>) -> Result<
     ));
     assert!(matches!(repo.delete(&fresh).await, Err(Error::KeyMismatch)));
     fresh.value.match_id.pop();
+    // A replace that changes nothing must still use up the token.
+    repo.replace(&fresh).await?;
+    assert!(matches!(repo.replace(&fresh).await, Err(Error::Conflict)));
+    let fresh = repo.get(&k).await?.unwrap();
     repo.delete(&fresh).await?;
     assert!(repo.get(&k).await?.is_none());
     assert!(matches!(repo.replace(&fresh).await, Err(Error::Conflict)));
     repo.create(&game).await?;
-    // Delete and recreate must not make stale tokens valid again.
-    assert!(matches!(repo.delete(&fresh).await, Err(Error::Conflict)));
+    // Delete and recreate must not make stale tokens valid again. `first` holds the token of the
+    // first create, which a version counter that starts again would accept.
+    assert!(matches!(repo.delete(&first).await, Err(Error::Conflict)));
     let last = repo.get(&k).await?.unwrap();
     repo.delete(&last).await
 }

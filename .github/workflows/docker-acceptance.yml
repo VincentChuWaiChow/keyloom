@@ -52,12 +52,18 @@ jobs:
           - target: cosmos
             services: 1
             tests: cosmos_local_contract
+          - target: firestore
+            services: 1
+            tests: gcp::firestore::firestore_contract gcp::firestore::firestore_lost_answers
+          - target: bigtable
+            services: 1
+            tests: gcp::bigtable::bigtable_contract gcp::bigtable::bigtable_lost_answers
           - target: all
-            services: 4
-            tests: aws::native_contract aws::synthetic_contract mongo_contract oracle_local_contract cosmos_local_contract
+            services: 6
+            tests: aws::native_contract aws::synthetic_contract mongo_contract oracle_local_contract cosmos_local_contract gcp::firestore::firestore_contract gcp::firestore::firestore_lost_answers gcp::bigtable::bigtable_contract gcp::bigtable::bigtable_lost_answers
           - target: floci
-            services: 3
-            tests: aws::native_contract aws::synthetic_contract oracle_local_contract cosmos_local_contract
+            services: 4
+            tests: aws::native_contract aws::synthetic_contract oracle_local_contract cosmos_local_contract gcp::firestore::firestore_contract gcp::firestore::firestore_lost_answers
     env:
       COMPOSE_FILE: ${{ matrix.target == 'floci' && 'compose.floci.yaml' || 'compose.yaml' }}
       TARGET: ${{ matrix.target }}

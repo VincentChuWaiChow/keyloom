@@ -17,9 +17,9 @@ From the project root, start one backend and run its tests.
 bash scripts/test-local.sh dynamodb
 ```
 
-Use `cosmos`, `oracle` or `mongo` for another backend. Omit the argument to run all four, or use `floci` for the [Floci](https://floci.io) emulators of AWS, Azure and OCI. The helper leaves the stack running. Run `docker compose down` when finished, or `docker compose -f compose.floci.yaml down` for Floci. Use test data only.
+Use `cosmos`, `firestore`, `bigtable`, `oracle` or `mongo` for another backend. Omit the argument to run all six, or use `floci` for the [Floci](https://floci.io) emulators of AWS, Azure, Google Cloud and OCI. The helper leaves the stack running. Run `docker compose down` when finished, or `docker compose -f compose.floci.yaml down` for Floci. Use test data only.
 
-[Local development and PowerShell commands](docs/Local-Development.md) · [Compose decision](docs/Keyloom-ADR-0002.md) · [Service definitions](compose.yaml)
+[Local development and PowerShell commands](docs/Local-Development.md) · [Compose decision](docs/Keyloom-ADR-0002.md) · [Provider layout](docs/Keyloom-ADR-0003.md) · [Service definitions](compose.yaml)
 
 ## Run it
 
@@ -76,19 +76,36 @@ The sample assumes globally unique match IDs within a collection. Key components
 
 ## Select a backend
 
+Adapters are grouped by cloud provider, then by database. Enable the feature for one database, or a provider feature (`aws`, `azure`, `gcp`, `oracle`) for all of its databases. A provider feature grows when an adapter is added, so prefer the database feature in an application.
+
 Supply long-lived clients configured by the host for credentials, transport, timeouts and SDK retries. Use dedicated tables or collections. Full replacements discard fields outside this mapper's schema.
 
-| Feature and constructor | Required shape | Conditional writes | Verification |
-|---|---|---|---|
-| `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, JSON string `payload`, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
-| `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator |
-| `oracle` · `Oracle { handle, table }` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
-| `mongo` · `Mongo(collection)` | MongoDB Collection<Document>, `_id = pk#id`, nested BSON payload, string `rev` | Insert, then exact _id and revision filter | MongoDB 7.0.16 locally. TencentDB unverified |
+| Module | Feature and constructor | Required shape | Conditional writes | Verification |
+|---|---|---|---|---|
+| `aws::dynamodb` | `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, JSON string `payload`, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
+| `azure::cosmos` | `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator |
+| `gcp::firestore` | `firestore` · `Firestore::new(client, database, collection)` | Firestore in Native mode, JSON string `payload`, string `rev`, document name built from both key parts | Create if absent, then `update_time` match | Google's emulator and Floci |
+| `gcp::bigtable` | `bigtable` · `Bigtable::new(client, table, family, app_profile)` | Row key `pk#id`, one column family with the cells `payload` and `rev` | `CheckAndMutateRow` on the family, then on the newest `rev` | Google's emulator |
+| `oracle::nosql` | `oracle-nosql` · `OracleNosql { handle, table }` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
+| `mongo` | `mongo` · `Mongo(collection)` | MongoDB Collection<Document>, `_id = pk#id`, nested BSON payload, string `rev` | Insert, then exact _id and revision filter | MongoDB 7.0.16 locally. TencentDB unverified |
 
-Import each constructor from its feature module under `keyloom`. The in-memory adapter uses a mutex and JSON and has no persistence. For Oracle NoSQL use a table such as
+`mongo` sits outside the providers because it speaks a protocol that several of them host. MongoDB Atlas, Amazon DocumentDB, Azure DocumentDB, TencentDB for MongoDB and Firestore Enterprise all accept MongoDB clients. None has been tested here, so no provider module claims them.
+
+The in-memory adapter uses a mutex and JSON and has no persistence. For Oracle NoSQL use a table such as
 
 ```sql
 CREATE TABLE Matches (pk STRING, id STRING, payload STRING, PRIMARY KEY (SHARD(pk), id))
+```
+
+[examples/verify_managed.rs](examples/verify_managed.rs) builds the clients for both Google databases. Use the same `gcloud-sdk` (0.34) or `bigtable_rs` (0.5) version as Keyloom, because the constructors take their types.
+
+For Firestore, build the client with the `gcloud-sdk` crate. Pass the full database name, `projects/{project}/databases/{database}`, both to `GoogleApi::from_function` as the resource prefix and to `Firestore::new`. Set a timeout with `with_request_timeouts`, because the client has none by default. Exempt the collection from automatic indexing, because an index on `payload` only adds cost. The key is readable in the document name, so keep personal data out of it. Standard edition limits a document to 1 MiB.
+
+For Bigtable, build the client with the `bigtable_rs` crate and set a timeout, because it has none by default either. That timeout ends when the answer starts, so also wrap calls in `tokio::time::timeout`. Pass the short table ID, not the full resource name. Create the table first and give each entity type its own column family. Check at startup that the family exists, because reading an unknown family can look like a missing record. The key is readable in the row key, so keep personal data out of it. Conditional writes need an app profile with single-cluster routing and single-row transactions, and every client of the table must use the same cluster. Never put an age-based garbage collection rule on the family, because it deletes live records. Rows are stored in key order, so sequential partition keys load one node.
+
+```sh
+gcloud bigtable instances tables create matches --instance=INSTANCE --column-families=match:maxversions=1
+gcloud bigtable app-profiles create keyloom --instance=INSTANCE --route-to=CLUSTER --transactional-writes
 ```
 
 Use a single authoritative write region for this contract. DynamoDB point reads request strong consistency. Oracle requests absolute consistency. Cosmos and MongoDB inherit the client and deployment configuration. Validate the Cosmos container separately at startup because a missing resource can also return 404. Use acknowledged MongoDB writes and a primary read preference. For a sharded collection use _id as the shard key and verify uniqueness and routing. Confirm the target TencentDB version, topology, supported driver options, TLS and retry behavior before adopting it.
@@ -119,7 +136,7 @@ For eight shards the same match uses `TOURNAMENT#WINTER2024#REGION#NA-EAST#SHARD
 In the tournament example, configure the adapter with your AWS SDK client and share one index definition for both directions.
 
 ```rust
-use keyloom::{Repository, dynamodb::Dynamo, keys::Shards};
+use keyloom::{Repository, aws::dynamodb::Dynamo, keys::Shards};
 use model::{Match, Index, Layout};
 let index = Index { layout: Layout::Native, shards: Shards::new(1)? };
 let db = Dynamo::new(client, "Matches").with_projection(move |m| index.project(m));
@@ -155,7 +172,7 @@ For the single hot match case, `ScoreEvent` uses globally unique event IDs as ba
 
 The [Docker setup](docs/Local-Development.md) starts the required services. For a manual run, follow the instructions below.
 
-Start the four disposable local services listed in [the verification record](VERIFICATION.md). The tests use local endpoints, fake AWS credentials, unique temporary tables and collections, and cleanup on success. They require no cloud account.
+Start the six disposable local services listed in [the verification record](VERIFICATION.md). The tests use local endpoints, fake AWS credentials, unique temporary tables and collections, and cleanup on success. They require no cloud account.
 
 ```sh
 cargo test --locked --all-features --test contract -- --ignored
@@ -169,5 +186,6 @@ Before production, run that contract on every actual target, including failover,
 
 - AWS [multi-attribute GSI keys](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.DesignPattern.MultiAttributeKeys.html), [GSI write sharding](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-indexes-gsi-sharding.html), [back pressure](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gsi-throttling.html) and [DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.DownloadingAndRunning.html).
 - Microsoft [optimistic concurrency](https://learn.microsoft.com/en-us/azure/cosmos-db/database-transactions-optimistic-concurrency) and [Rust SDK](https://github.com/Azure/azure-sdk-for-rust).
+- Google [Firestore preconditions](https://docs.cloud.google.com/firestore/docs/reference/rpc/google.firestore.v1#google.firestore.v1.Precondition), [Firestore limits](https://docs.cloud.google.com/firestore/quotas), [Bigtable conditional writes](https://docs.cloud.google.com/bigtable/docs/writes#conditional) and [Bigtable app profiles](https://docs.cloud.google.com/bigtable/docs/app-profiles).
 - Oracle [Rust SDK](https://github.com/oracle/nosql-rust-sdk) and [conditional PutRequest](https://docs.rs/oracle-nosql-rust-sdk/0.1.5/oracle_nosql_rust_sdk/struct.PutRequest.html).
 - MongoDB [single-document atomicity](https://www.mongodb.com/docs/manual/core/write-operations-atomicity/) and [Rust driver](https://github.com/mongodb/mongo-rust-driver). Tencent Cloud [TencentDB for MongoDB](https://www.tencentcloud.com/products/mongodb).

@@ -64,16 +64,35 @@ jobs:
       - *rust
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+  # Every feature that switches on part of an SDK is linted alone, so a new adapter needs
+  # no edit here. An adapter that no test is gated on fails the job.
+  list-features:
+    name: List features
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      features: ${{ steps.list.outputs.features }}
+    steps:
+      - *checkout
+      - *rust
+      - id: list
+        run: |
+          all=$(cargo metadata --locked --no-deps --format-version 1 | jq '.packages[0].features | to_entries')
+          for adapter in $(jq -r '.[] | select(any(.value[]; startswith("dep:"))) | .key' <<< "$all"); do
+            # No closing quote: a test can be gated on the emulator feature of its adapter.
+            grep -rq "cfg(feature = \"$adapter" tests || { echo "$adapter has no contract test"; exit 1; }
+          done
+          echo "features=$(jq -c 'map(select(any(.value[]; test("[:/]"))) | .key)' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
+
   features:
+    needs: list-features
     name: ${{ matrix.feature }} alone
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # The four providers, then the two feature sets built on them: emulator for
-        # the local Cosmos test, managed for the verify_managed example.
-        feature: [dynamodb, cosmos, oracle, mongo, emulator, managed]
+        feature: ${{ fromJSON(needs.list-features.outputs.features) }}
     steps:
       - *checkout
       - *rust
