@@ -17,7 +17,10 @@ use std::{
     collections::VecDeque,
     io::Write,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -225,39 +228,45 @@ async fn read_survives_one_failed_attempt() -> Result<()> {
     Ok(())
 }
 
+async fn every_operation_is_a_storage_error(case: &str, addr: SocketAddr) -> Result<()> {
+    let db = adapter(quick(addr));
+    let row = db.read(&sample().key()?).await;
+    assert!(matches!(row, Err(Error::Storage(_))), "{case}: {row:?}");
+    for operation in MUTATIONS {
+        let result = mutate(&db, operation, &sample()).await;
+        assert!(
+            matches!(result, Err(Error::Storage(_))),
+            "{operation}, {case}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn provider_failure_is_a_storage_error() -> Result<()> {
-    let mut endpoints = vec![
-        ("refused".to_owned(), net::unreachable()),
-        ("no answer".to_owned(), net::http(|_| None)),
-    ];
-    for (status, body) in [
-        (400, error("AccessDeniedException").to_string()),
-        (400, error("ResourceNotFoundException").to_string()),
+    every_operation_is_a_storage_error("refused", net::unreachable()).await?;
+    let coded = |status, code| Some((status, error(code).to_string()));
+    for (case, reply) in [
+        ("closed", None),
+        ("denied", coded(400, "AccessDeniedException")),
+        ("no table", coded(400, "ResourceNotFoundException")),
         (
-            400,
-            error("ProvisionedThroughputExceededException").to_string(),
+            "throttled",
+            coded(400, "ProvisionedThroughputExceededException"),
         ),
-        (500, error("InternalServerError").to_string()),
-        (503, "<html>".into()),
-        (200, "<html>".into()),
-        (200, r#"{"Item":{"pk":"#.into()),
+        ("internal error", coded(500, "InternalServerError")),
+        ("unavailable", Some((503, "<html>".into()))),
+        ("HTML", Some((200, "<html>".into()))),
+        ("cut JSON", Some((200, r#"{"Item":{"pk":"#.into()))),
     ] {
-        let case = format!("{status} {body}");
-        let addr = net::http(move |_| Some((status, body.clone().into())));
-        endpoints.push((case, addr));
-    }
-    for (case, addr) in endpoints {
-        let db = adapter(quick(addr));
-        let row = db.read(&sample().key()?).await;
-        assert!(matches!(row, Err(Error::Storage(_))), "{case}: {row:?}");
-        for operation in MUTATIONS {
-            let result = mutate(&db, operation, &sample()).await;
-            assert!(
-                matches!(result, Err(Error::Storage(_))),
-                "{operation}, {case}: {result:?}"
-            );
-        }
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let addr = net::http(move |_| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            reply.clone().map(|(status, body)| (status, body.into()))
+        });
+        every_operation_is_a_storage_error(case, addr).await?;
+        assert!(requests.load(Ordering::Relaxed) >= 4, "{case}: no request");
     }
     Ok(())
 }

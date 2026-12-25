@@ -72,6 +72,7 @@ Use `docker compose down` to remove the containers and project network. Use `doc
 | Firestore or Bigtable is unhealthy | Inspect the service log. Both run from one Google image of about 450 MB, so the first start waits for that download. The Bigtable emulator only answers gRPC, so a browser or a plain `curl` shows nothing useful. |
 | Oracle is unhealthy | Verify free disk space in Docker's Linux VM and inspect its logs. Readiness requires a listening proxy and a successful KVLite ping. The Rust client connects only to the proxy. |
 | MongoDB exits immediately | Inspect the container log for CPU or storage errors. MongoDB is a standalone instance. TencentDB routing, failover and authentication require separate tests. |
+| Requests to 127.0.0.1 fail although the service is healthy | If `HTTP_PROXY` is set, add `localhost,127.0.0.1` to `NO_PROXY`. Some SDKs otherwise send local requests to the proxy. |
 | A service times out | Check the container logs and Docker resource allocation. Start one service to isolate the cause. Run the helper again after the service is healthy. |
 
 All image references in [compose.yaml](../compose.yaml) include immutable index digests. Tags are labels for maintainers. To update a version, verify the registry index and supported CPU platforms, replace its tag and digest together, then run the corresponding service contract before changing the recorded evidence. Never mount cloud credentials into this stack.

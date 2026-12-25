@@ -21,14 +21,16 @@ fn guard(v: &Etag) -> ItemWriteOptions {
 /// The driver repeats a write after a lost response, a timeout or a server error. If the earlier
 /// attempt committed, the repeat is rejected because of the caller's own write.
 ///
+/// The driver's "not sent" label is no proof. It also covers an HTTP/2 stream that the server resets
+/// after the commit. A genuine conflict after a refused connection is therefore `Storage` too.
+///
 /// Driver 1.0.0 forgets the earlier attempts when a partition split, merge or migration (410 with
 /// sub-status 1002, 1007 or 1008) interrupts the repeats. That case still ends in `Conflict`.
 fn earlier_attempts_were_refused(err: &CosmosError) -> bool {
     err.diagnostics().is_some_and(|d| {
         d.requests().iter().rev().skip(1).all(|attempt| {
             let status = attempt.status();
-            attempt.request_sent().definitely_not_sent()
-                || (status.status_code().is_client_error() && !status.is_timeout())
+            status.status_code().is_client_error() && !status.is_timeout()
         })
     })
 }

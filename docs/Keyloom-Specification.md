@@ -138,7 +138,7 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | KL-01 | Build with no features and with all features. Compile the managed example and run the tournament example. |
 | KL-02 | `reject_ambiguous_or_unbounded_keys` and `corrupted_identity_does_not_escape_repository` |
 | KL-03–05 | Shared test in `tests/support/mod.rs` against each selected adapter. Exactly one writer wins each race. Stale snapshots fail after deletion and recreation. |
-| KL-06 | `tests/failures/` scripts denied access, invalid payloads, unreachable endpoints and lost responses for DynamoDB and Cosmos without a database. Run it with `--all-features`, because the Cosmos cases need `cosmos-emulator`. Its ignored tests repeat the lost responses against the local engines. Also exercise denied access, invalid payloads and ambiguous timeouts in an isolated environment. These remain deployment checks. |
+| KL-06 | `tests/failures/` scripts denied access, invalid payloads, unreachable endpoints and lost responses for DynamoDB and Cosmos without a database. Run it with `--all-features`, because the Cosmos cases need `cosmos-emulator`. Its ignored tests repeat the lost responses, and a deleted Cosmos container, against the local engines. Also exercise denied access, invalid payloads and ambiguous timeouts in an isolated environment. These remain deployment checks. |
 | KL-07–08 | `tournament_golden_keys` and `aws::cannot_overwrite_metadata` |
 | KL-09 | `every_write_belongs_to_exactly_one_read_partition` for N equal to 1, 3, 8 and 64 |
 | KL-10 | `aws::native_contract` and `aws::synthetic_contract` query 21 matches after one moves to another bracket. Expect exactly 20 distinct matches with two results per page. |

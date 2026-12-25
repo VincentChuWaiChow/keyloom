@@ -73,7 +73,6 @@ pub fn read_request(socket: &mut TcpStream) -> Option<Request> {
 
 /// TCP proxy for a real engine. After `lose(marker)`, the next request containing `marker`
 /// reaches the engine, and its response is dropped together with the connection.
-#[derive(Clone)]
 pub struct Proxy {
     pub addr: SocketAddr,
     marker: Arc<Mutex<Option<Vec<u8>>>>,

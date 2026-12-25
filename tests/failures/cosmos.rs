@@ -424,14 +424,16 @@ async fn unreachable_write_region_is_a_storage_error() -> Result<()> {
     Ok(())
 }
 
+/// The driver labels this attempt "not sent". A stream reset after a commit has the same label.
 #[tokio::test]
-async fn rejected_condition_is_a_conflict_after_an_unsent_attempt() -> Result<()> {
+async fn rejection_after_a_refused_connection_is_a_storage_error() -> Result<()> {
     let account = Account::default();
     account.state().write_region = Some(net::unreachable());
     account.state().failover = true;
     account.state().row = Some(vec![]);
     let result = account.repo(PATIENT).await.create(&sample()).await;
-    assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+    assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
+    assert_eq!(account.state().requests, 1);
     Ok(())
 }
 

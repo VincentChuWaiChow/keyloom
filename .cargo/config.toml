@@ -1,6 +1,4 @@
-# For processes that cargo run and cargo test start.
+# Stops the Azure SDK from asking the VM metadata service at 169.254.169.254 in processes that
+# cargo run and cargo test start.
 [env]
-# Stops the Azure SDK from asking the VM metadata service at 169.254.169.254.
 COSMOS_DISABLE_IMDS = "1"
-# Keeps requests to local services away from an HTTP proxy. An existing value wins.
-NO_PROXY = "localhost,127.0.0.1"

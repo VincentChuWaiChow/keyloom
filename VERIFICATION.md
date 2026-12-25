@@ -34,7 +34,7 @@ As a control, the same 13 tests were built and run on a development machine with
 
 This run shows that the adapters meet the single-item contract on these local images. It says nothing about managed cloud services, failover or load. All seven image indexes list arm64, but only x86-64 was run.
 
-The tests hold no cloud credentials and every database endpoint is a loopback address. One request leaves loopback: at startup the Azure SDK asks the link-local address 169.254.169.254 for VM metadata. It requests no token, and it falls back to a generated ID when nothing answers. GitHub's runners are cloud machines, so the address may answer there.
+The tests hold no cloud credentials and every database endpoint is a loopback address. One request left loopback: at startup the Azure SDK asked the link-local address 169.254.169.254 for VM metadata. It requests no token, and it falls back to a generated ID when nothing answers. GitHub's runners are cloud machines, so the address may answer there. `.cargo/config.toml` has since turned this request off.
 
 ### Floci
 
@@ -98,7 +98,7 @@ CI starts no database and contacts no managed service. The integration results i
 
 25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB Local 3.3.2 and the Cosmos vNext emulator from [compose.yaml](compose.yaml)
 
-`tests/failures/` covers KL-06 for DynamoDB and Cosmos DB. 14 tests need no database and 3 ignored tests need the local engines. All 17 passed. With the adapters from before this change, 7 of them fail.
+`tests/failures/` covers KL-06 for DynamoDB and Cosmos DB. 14 tests need no database and 3 ignored tests need the local engines. All 17 passed. With the adapters from before this change, 8 of them fail.
 
 | Finding on the previous adapters | Seen on | Result now |
 |---|---|---|
@@ -106,7 +106,7 @@ CI starts no database and contacts no managed service. The integration results i
 | Cosmos DB: the same | vNext emulator | `Storage` |
 | Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
 
-The tests make no request outside loopback. They also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 14 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
 
 ```sh
 cargo test --locked --all-features --test failures

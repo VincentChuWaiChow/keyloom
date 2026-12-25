@@ -1,7 +1,7 @@
 //! KL-06. What a caller sees when stored data, the network or the provider misbehaves.
 //!
 //! Each adapter talks to a scripted loopback server, so no database is needed. The ignored
-//! tests repeat the lost-response cases through a proxy in front of a real local engine.
+//! tests lose responses in front of a real local engine, and delete a Cosmos container.
 #[path = "../../examples/tournament/model.rs"]
 #[allow(dead_code)]
 mod model;
