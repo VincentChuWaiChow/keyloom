@@ -20,7 +20,7 @@ The trait change comes first, because every method depends on it. Tests for all 
     - _Requirements: 8.1, 8.2, 8.5_
   - [x] 2.2 Return the server's token in `azure/cosmos.rs`, `gcp/firestore.rs` and `oracle/nosql.rs`, and `Storage` when Cosmos DB or Firestore sends none
     - _Requirements: 7.2, 8.1, 8.2, 8.5_
-  - [x] 2.3 Send a commit again after `ABORTED` in `gcp/firestore.rs`, up to 5 times in total. Change the tests that expect one request
+  - [x] 2.3 Read the document after `ABORTED` in `gcp/firestore.rs`, and send the commit again if its condition still holds, up to 5 times in total. Change the tests that expect one request
     - _Requirements: 8.6_
   - [x] 2.4 Call the backend directly in the shared contract test: write, use the returned token for a second write, then check that the first token is rejected
     - _Requirements: 8.1, 8.3_

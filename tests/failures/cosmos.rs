@@ -272,6 +272,18 @@ async fn own_commit_is_not_a_conflict() -> Result<()> {
     Ok(())
 }
 
+/// A read after the write could return the version of another client's write.
+#[tokio::test]
+async fn write_takes_its_version_from_the_answer() -> Result<()> {
+    let account = Account::default();
+    let repo = account.repo(PATIENT).await;
+    let mut item = repo.first_or_new(sample()).await?;
+    repo.save(&mut item).await?;
+    repo.save(&mut item).await?;
+    assert_eq!(account.state().requests, 3, "a read and two writes");
+    Ok(())
+}
+
 /// The rejected resend must not start another round, which would apply the change again.
 #[tokio::test]
 async fn lost_answer_ends_an_update_or_create() -> Result<()> {

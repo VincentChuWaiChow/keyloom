@@ -117,13 +117,13 @@ cargo test --locked --all-features --test failures -- --include-ignored
 
 25 December 2026 · Rust 1.100.1 · Linux x86-64 · the images pinned in [compose.yaml](compose.yaml) and [compose.floci.yaml](compose.floci.yaml)
 
-These runs cover KL-13, the version that `Backend::write` returns, and the resend after `ABORTED` in the Firestore adapter.
+These runs cover KL-13, the version that `Backend::write` returns, and how the Firestore adapter handles `ABORTED`.
 
 | Check | Result |
 |---|---|
 | `bash scripts/test-local.sh`, all six databases | 22 passed, none ignored. Each contract calls the five methods, then lets eight clients use `first_or_create` and `update_or_create` on one key at the same time. |
 | `bash scripts/test-local.sh floci` | 18 passed, none ignored. |
-| `cargo test --locked --all-features --test failures -- --include-ignored` | 20 passed. This adds three tests that need no database to those under [Failure semantics](#failure-semantics). |
+| `cargo test --locked --all-features --test failures -- --include-ignored` | 22 passed. This adds five tests that need no database to those under [Failure semantics](#failure-semantics). |
 | `tests/eloquent.rs`, no database | 7 passed. One test runs every sequence of five events around a call, such as a lost answer or a write by another client. |
 | `cargo test --locked`, default features | Passed, including both documentation tests. |
 | Records written by commit `da2ad5f` and by this version | On each of the six databases, both versions read, replaced and deleted each other's record, and rejected each other's stale tokens. A separate program checked this once. It is not in the repository. |

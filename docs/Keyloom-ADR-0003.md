@@ -44,7 +44,7 @@ If a create succeeds and its answer is lost, a client that resends it gets "alre
 
 The Bigtable adapter does not use the `read_rows` method of `bigtable_rs` 0.5.0. That method decodes each response message alone, but the service may split one row over several messages. The adapter collects them first, so a large record stays readable.
 
-The cost is that Firestore's `ABORTED`, which means contention, also reached the caller as `Storage`. [ADR-0004](Keyloom-ADR-0004.md) changed this: the adapter sends an aborted commit again.
+The cost is that Firestore's `ABORTED`, which means contention, also reached the caller as `Storage`. [ADR-0004](Keyloom-ADR-0004.md) changed this: the adapter reads the document after an aborted commit, and sends the commit again only if its condition still holds.
 
 Firestore also answers a missing database or an unavailable encryption key with the codes of a stale token. When it rejects a replace or delete, the adapter therefore reads the document once and reports `Conflict` only if that read works.
 

@@ -134,7 +134,11 @@ pub async fn local_contract<B: Backend<Match>>(repo: &Repository<Match, B>) -> R
         }
         assert_eq!(creators, 1);
         for item in eight(|| repo.update_or_create(game.clone(), |m| m.score += 1)).await {
-            item?;
+            let item = item?;
+            // The version must be the one that this call stored, not a later one.
+            if item.value.score != game.score + 8 {
+                assert!(matches!(repo.replace(&item).await, Err(Error::Conflict)));
+            }
         }
         let last = repo.first_or_fail(&game.key()?).await?;
         assert_eq!(last.value.score, game.score + 8);
