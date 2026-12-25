@@ -17,7 +17,7 @@ From the project root, start one backend and run its tests.
 bash scripts/test-local.sh dynamodb
 ```
 
-Use `cosmos`, `oracle` or `mongo` for another backend. Omit the argument to run all four. The helper leaves the stack running. Run `docker compose down` when finished. Use test data only.
+Use `cosmos`, `oracle` or `mongo` for another backend. Omit the argument to run all four, or use `floci` for the [Floci](https://floci.io) emulators of AWS, Azure and OCI. The helper leaves the stack running. Run `docker compose down` when finished. Use test data only.
 
 [Local development and PowerShell commands](docs/Local-Development.md) · [Compose decision](docs/Keyloom-ADR-0002.md) · [Service definitions](compose.yaml)
 
@@ -81,7 +81,7 @@ Supply long-lived clients configured by the host for credentials, transport, tim
 | Feature and constructor | Required shape | Conditional writes | Verification |
 |---|---|---|---|
 | `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, JSON string `payload`, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
-| `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator on the pre-rename baseline |
+| `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator |
 | `oracle` · `Oracle { handle, table }` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
 | `mongo` · `Mongo(collection)` | MongoDB Collection<Document>, `_id = pk#id`, nested BSON payload, string `rev` | Insert, then exact _id and revision filter | MongoDB 7.0.16 locally. TencentDB unverified |
 

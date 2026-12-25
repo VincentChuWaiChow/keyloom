@@ -1,8 +1,10 @@
 # Keyloom 0.1.0 · Verification record
 
-18 December 2026 · Rust 1.100.1 · Linux x86-64
+18 December 2026 · Docker acceptance added 25 December 2026 · Rust 1.100.1 · Linux x86-64
 
-**12 of 13 contract tests passed on the renamed build. One was omitted.** The Rust example in the specification also passed as a separate, temporary smoke test. Formatting, Clippy with warnings denied, and a byte comparison of the tournament output passed. No managed service was tested.
+**All 13 contract tests passed against the four Docker services on 25 December 2026, with none ignored.** The earlier host run on 18 December passed 12 of 13 and omitted Cosmos. The Rust example in the specification also passed as a separate, temporary smoke test. Formatting, Clippy with warnings denied, and a byte comparison of the tournament output passed. No managed service was tested.
+
+The table below records the 18 December host run, without Docker.
 
 | Coverage | Result for Keyloom |
 |---|---|
@@ -10,8 +12,33 @@
 | DynamoDB Local 3.3.2 | Both native and synthetic GSI tests passed at 1 and 8 logical shards. |
 | MongoDB 7.0.16 | Passed on standalone MongoDB. TencentDB was unavailable. |
 | Oracle NoSQL CE 25.3.21 | Passed via KVLite and HTTP Proxy. The first temporary volume failed the server's disk-space check. The rerun used a larger workspace volume. |
-| Cosmos DB for NoSQL | Adapter and test compiled. The vNext emulator pass belongs to the previous build. The SDK's automatic VM metadata lookup triggered a review block during an earlier diagnostic, so the emulator was excluded from this rerun. |
+| Cosmos DB for NoSQL | Adapter and test compiled. The vNext emulator pass belongs to the previous build. The SDK's automatic VM metadata lookup triggered a review block during an earlier diagnostic, so the emulator was excluded from this rerun. The Docker acceptance run below has since covered it. |
 | Managed runner | Compiled. Missing settings for each of the four providers caused a nonzero exit. |
+
+## Docker acceptance run
+
+[Run 51814294741](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741) on 25 December 2026 executed `scripts/test-local.sh` for commit `6dbcaf2` on a GitHub-hosted `ubuntu-24.04` x86-64 runner with rustc 1.100.1. Each job pulled its images by digest.
+
+| Helper argument | Contract test result | Healthy services | Evidence |
+|---|---|---|---|
+| `dynamodb` | 10 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243587) |
+| `mongo` | 8 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243579) |
+| `oracle` | 8 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243426) |
+| `cosmos` | 8 passed, 0 failed, 0 ignored | 1 of 1 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243208) |
+| none, all four together | 13 passed, 0 failed, 0 ignored | 4 of 4 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243466) |
+| `floci` | 12 passed, 0 failed, 0 ignored | 3 of 3 | [job log](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243673) |
+
+Eight of the 13 tests need no database, and five are integration tests. A run without the `dynamodb` feature has seven of the former. The [recorded results](evidence/docker-acceptance.json) name every test and image digest. The [test output](evidence/docker-acceptance/) is kept in the repository because GitHub deletes job logs after a retention period.
+
+As a control, the same test binary was run on a development machine with the four containers stopped. All five integration tests failed and the eight in-process tests passed, so the integration tests cannot pass without their databases.
+
+This run shows that the adapters meet the single-item contract on these local images. It says nothing about managed cloud services, failover or load. All seven image indexes list arm64, but only x86-64 was run.
+
+The tests hold no cloud credentials and every database endpoint is a loopback address. One request leaves loopback: at startup the Azure SDK asks the link-local address 169.254.169.254 for VM metadata. It requests no token, and it falls back to a generated ID when nothing answers. GitHub's runners are cloud machines, so the address may answer there.
+
+### Floci
+
+[Floci](https://floci.io) provides independent reimplementations of cloud APIs. `scripts/test-local.sh floci` runs the DynamoDB, Cosmos and Oracle contracts against the images in [compose.floci.yaml](compose.floci.yaml). Oracle uses the SDK's Cloudsim mode there, because Floci emulates the cloud API and the vendor container serves the on-premises one. Floci has no Tencent equivalent, so MongoDB has no Floci run. A Floci pass is a second opinion on the adapter's request handling. It is weaker evidence than the vendor's own image and is no evidence for the managed service.
 
 ## Docker development bundle
 
@@ -23,10 +50,10 @@ The new [Compose definition](compose.yaml) starts only local services. See [loca
 | Helper | Bash syntax passed. Simulated Docker and Cargo commands checked single-service selection, all services, invalid arguments, startup failure and test exit propagation. |
 | Feature selection | Compiled each mode and enumerated the ignored tests. The combined feature set selects five integration tests. |
 | Host integration | 12 passing checks across in-process code, DynamoDB Local, MongoDB and Oracle NoSQL CE, without Docker. |
-| Docker runtime | Unverified. The workspace lacked an accessible Docker daemon. No container launch, in-container readiness probe or full Compose test run was possible. |
-| Cosmos and managed services | No new service run. The previous evidence and its limitations still apply. |
+| Docker runtime | Not run on 18 December, because the workspace had no accessible Docker daemon. Passed on 25 December, see [Docker acceptance run](#docker-acceptance-run). |
+| Cosmos and managed services | No service run on 18 December. Cosmos passed in the Docker acceptance run. Managed services remain untested. |
 
-See [the recorded checks](evidence/compose-checks.json) and [host test results](evidence/host-development.txt). For a full Docker acceptance run on a clean local engine execute `bash scripts/test-local.sh`, confirm 13 passing tests with zero ignored and check `docker compose ps` for four healthy services.
+See [the recorded checks](evidence/compose-checks.json) and [host test results](evidence/host-development.txt). To repeat the Docker acceptance run on a clean local engine, execute `bash scripts/test-local.sh`, confirm 13 passing tests with zero ignored and check `docker compose ps` for four healthy services.
 
 ## How to interpret the evidence
 

@@ -1,0 +1,17 @@
+bash scripts/test-local.sh oracle
+https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243426
+
+running 8 tests
+test corrupted_identity_does_not_escape_repository ... ok
+test memory_contract ... ok
+test reject_ambiguous_or_unbounded_keys ... ok
+test independent_events_spread_even_for_one_match ... ok
+test tournament_golden_keys ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test skew_and_single_item_control ... ok
+test oracle_local_contract ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.52s
+
+SERVICE   STATUS                    IMAGE
+oracle    Up 48 seconds (healthy)   ghcr.io/oracle/nosql:latest-ce@sha256:5b2033daafcc49de81e31a1a1d6d13f4751be49e157ebe867d6f30fcc4e93524
+1 of 1 services healthy

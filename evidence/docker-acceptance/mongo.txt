@@ -1,0 +1,17 @@
+bash scripts/test-local.sh mongo
+https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243579
+
+running 8 tests
+test corrupted_identity_does_not_escape_repository ... ok
+test memory_contract ... ok
+test reject_ambiguous_or_unbounded_keys ... ok
+test independent_events_spread_even_for_one_match ... ok
+test tournament_golden_keys ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test mongo_contract ... ok
+test skew_and_single_item_control ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+SERVICE   STATUS                        IMAGE
+mongo     Up About a minute (healthy)   mongo:7.0.16@sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a
+1 of 1 services healthy

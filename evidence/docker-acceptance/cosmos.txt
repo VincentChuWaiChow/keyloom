@@ -1,0 +1,17 @@
+bash scripts/test-local.sh cosmos
+https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243208
+
+running 8 tests
+test corrupted_identity_does_not_escape_repository ... ok
+test memory_contract ... ok
+test reject_ambiguous_or_unbounded_keys ... ok
+test independent_events_spread_even_for_one_match ... ok
+test tournament_golden_keys ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test cosmos_local_contract ... ok
+test skew_and_single_item_control ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+SERVICE   STATUS                    IMAGE
+cosmos    Up 53 seconds (healthy)   mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37
+1 of 1 services healthy

@@ -1,7 +1,7 @@
 name: Docker acceptance
 
-# Runs scripts/test-local.sh against real local containers. ci.yml covers everything
-# that needs no database. No secrets are used, and the managed example never runs.
+# Runs scripts/test-local.sh against real local containers. Formatting and lint checks
+# do not belong here. No secrets are used, and the managed example never runs.
 on:
   pull_request:
     paths:

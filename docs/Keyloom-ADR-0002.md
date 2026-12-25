@@ -1,6 +1,6 @@
 # ADR-0002 · Run local databases with Docker Compose
 
-**18 December 2026 · Implemented for development · End-to-end Docker run pending**
+**18 December 2026 · Implemented for development · End-to-end Docker run passed 25 December 2026**
 
 ## Context
 
@@ -11,6 +11,12 @@ The Rust contract suite already connects to four loopback addresses. Requiring e
 Use four independent, digest-pinned services in one Compose project. Run Cargo on the host. Keep the existing endpoints and database features. A small Bash helper starts one service or the full set and runs the same contract target as a manual invocation.
 
 Bind published ports to IPv4 loopback only. Use disposable data. Check service readiness before testing. Keep the Azure health endpoint, Oracle administrative interfaces and storage node ports internal. No service requires cloud credentials. The separate managed runner remains opt-in.
+
+## Evidence
+
+On 25 December 2026 each service passed its contract tests on its own, and all four passed together with 13 tests, none ignored and four healthy services. See the [run](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741) and the [verification record](../VERIFICATION.md#docker-acceptance-run). The `Docker acceptance` workflow repeats this on pull requests that change the code, tests, images or helper.
+
+A second Compose file adds [Floci](https://floci.io) emulators for AWS, Azure and OCI. They are opt-in and do not replace the vendor images, because an independent reimplementation is weaker evidence than the vendor's own local build.
 
 ## Alternatives and consequences
 
