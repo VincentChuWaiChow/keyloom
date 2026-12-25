@@ -17,7 +17,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
     - _Requirements: 6.2, 6.3, 6.4, 6.5, 6.7, 6.9, 12.1_
   - [ ] 1.3 Add the trait `Marshaler` and `JsonText`, with the size limit, the key limit and the decoding step, and `Limits::check` on top of it. For the limits of Cosmos DB, also decode the text in the form in which that service returns it. Leave out the text of a Serde error that can quote a value
     - _Requirements: 5.3, 6.1, 6.6, 6.8, 7.1, 7.2, 7.3, 7.4_
-  - [ ] 1.4 Decode through `serde_json::Value` when `arbitrary_precision` is on, with every number that is written as a float in the notation of an `f64` if that has the same digits. Leave integers as they are
+  - [ ] 1.4 Decode through `serde_json::Value` when `arbitrary_precision` is on, with every number that is written as a float in the notation of an `f64` if that has the same digits. Leave integers as they are, and read the text directly if this way fails
     - _Requirements: 8.1, 8.2_
 
 - [ ] 2. Use it in every adapter
@@ -32,7 +32,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
 
 - [ ] 3. Test the values
   - [ ] 3.1 Write the table of difficult values and the test with 40,000 floats in `tests/values.rs`, with the expected outcome per database, and run them in memory
-    - Include a record that is too large, a skipped field, a key of 65 bytes, a repeated tag, two flattened maps, a flattened map beside a tagged enum, a field `_attachments` beside `_ts`, a `u128` of 10<sup>20</sup>, the floats 2<sup>60</sup>, 3.460447456121841e16 and 562949953421312.25 inside a `Value`, and a secret value that does not decode
+    - Include a record that is too large, a skipped field, a key of 65 bytes, a repeated tag, two flattened maps, a flattened map beside a tagged enum, a field `_attachments` beside `_ts`, the integer 10<sup>20</sup> as a `u128` and in a `Value` inside flattened, tagged and untagged types, the floats 2<sup>60</sup>, 3.460447456121841e16 and 562949953421312.25 inside a `Value`, and a secret value that does not decode
     - Replace every accepted record unchanged after the read
     - **Properties 1, 2, 6 and 8**
     - _Requirements: 5.3, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 7.2, 7.3, 7.4_
@@ -44,6 +44,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
     - _Requirements: 6.2, 6.7_
   - [ ] 3.4 Write records with the previous version on every local database and read them with the new one, then the other way round. This is a one-time check
     - Read and delete an old record with a refused value, and expect `Unstorable` from `replace`
+    - Without a database, read random records of many shapes with both versions and in both kinds of build. The new version has to read whatever the old one reads. In the scratch copy, two errors of this kind passed the table of values
     - **Property 7**
     - _Requirements: 11.1, 11.5_
   - [ ] 3.5 Test the key limit on local Oracle NoSQL with 64 and 65 bytes: with the default limits, with a higher limit and with `Limits::TEXT`. Read and delete a longer key with the default limits
