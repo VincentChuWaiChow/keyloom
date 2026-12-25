@@ -4,15 +4,15 @@ e617e7c63e555aaed78d50a705ebf1f3ad7f101ea0e0db3d84c579f911abb5f2  ./.github/work
 553140744289b84a9d2b036060ac274f5461b8b0802fe1d7cab7d2e9fad45204  ./.gitignore
 4323c15bfd75a35301b5988dcbaa2b86559caae845fe71ca26affa201e88ca2c  ./Cargo.lock
 8e4d9e76ccf22aa29825b35fe6b2ed7107fa6ff81e7a1b61c4b0b8ab48609b3b  ./Cargo.toml
-ecb92b4b66cd351b71ee57fc34b8089725370e00c79a68b44072b7977f347f63  ./README.md
-b8e3d56862855c9b09d6a74cca4fb3039fc129720c159f7261ae493a6f331ffc  ./VERIFICATION.md
+22c97bb7afbbea15ffdd9862cf69fe188daef4f64779191b18d76858828165e5  ./README.md
+10d34036f82ec37f37d39fe928d6b12d166cb415031eb4c2f1a6538310515bda  ./VERIFICATION.md
 cf8c4a84aac06c654fb6de8c3120575c66ca4697645ff7d20a18e1aa67a71554  ./assets/brand/keyloom-logo-dark.svg
 28262437a900894dd00227b5ccd6d2cdf6caba2e6dd3f5cdefcd52d0c44396ad  ./assets/brand/keyloom-logo.svg
 a0fca55187cc00b2cf6134660d4d7514c1840a65609f4c3c6f3c24d7d54c23e7  ./assets/brand/keyloom-mark.svg
 5a218c9711b05b5a4dc2f001af0fcd0f18e85ce62c664cc92dd9f1f04b5979b3  ./compose.floci.yaml
 19079ee5c153872889c6386db91a2b89f0dddd7c2fc5bb2ef7b70a2480b17f4f  ./compose.yaml
 6c3ac3c19ccaec5e59ca3e608bab58bb97015fd7b1d9e2ea95560b0c4d4ba6e0  ./docs/Keyloom-ADR-0001.md
-c8e67a104c291fa0db53df044095f8f8de64ddb590aa268e7d1216543ffc2fe0  ./docs/Keyloom-ADR-0002.md
+f8cb3946a6968ea8cb714372817a0e64ab9761af40ed23cfbfed77afe67e4dc3  ./docs/Keyloom-ADR-0002.md
 d9616746ec2d594cdf9951026120aabe7c5f6f7012584fa2fc8088f9558495d4  ./docs/Keyloom-ADR-0003.md
 516f061d97785ec57177e586523035e6b89a3c6c7c32a2553205d900f85112d3  ./docs/Keyloom-Specification.md
 279b7690bb590fd9d5363c0fdfdf8f215c3acdf45b46af1f056890e1c99d7088  ./docs/Local-Development.md
@@ -34,6 +34,7 @@ b1bb575046090390019a0070e8ce398f415e6e6bc69c5c52e909f3418dcdb0b7  ./evidence/doc
 66075d382a82151926d9e8e42285b0f05131315e1be77089cbcec4a2b7be250c  ./evidence/docker-acceptance/floci.txt
 c5d9d0d059d9cb0d7825be48fd721cd264ba3aa29e6f56a62fbccddc1abc3501  ./evidence/docker-acceptance/mongo.txt
 c8f8f86f2f352164042eaf674af3f2bc4909f15527cc1edee3a43e7e94dc76f9  ./evidence/docker-acceptance/oracle.txt
+7b29c206b74c42179d2c9fe21bd3495a28b124fcda433a126f394c34165ff0c8  ./evidence/docker-acceptance/services-stopped.txt
 b1b47a92c8a298a5c94a67bed63497b02479d1384f87464b2a1fa17a9dc948bf  ./evidence/host-development.txt
 b83090d20c4f53e945ed297c53d82af24fe7e89272f7dace44dfedd2d39f22d3  ./evidence/integration.txt
 ed1e56329494b04b89ba6d150893d5bae192e2e373423924b50ede089f8c8e3b  ./evidence/lint.txt

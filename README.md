@@ -17,7 +17,7 @@ From the project root, start one backend and run its tests.
 bash scripts/test-local.sh dynamodb
 ```
 
-Use `cosmos`, `firestore`, `bigtable`, `oracle` or `mongo` for another backend. Omit the argument to run all six, or use `floci` for the [Floci](https://floci.io) emulators of AWS, Azure, Google Cloud and OCI. The helper leaves the stack running. Run `docker compose down` when finished. Use test data only.
+Use `cosmos`, `firestore`, `bigtable`, `oracle` or `mongo` for another backend. Omit the argument to run all six, or use `floci` for the [Floci](https://floci.io) emulators of AWS, Azure, Google Cloud and OCI. The helper leaves the stack running. Run `docker compose down` when finished, or `docker compose -f compose.floci.yaml down` for Floci. Use test data only.
 
 [Local development and PowerShell commands](docs/Local-Development.md) · [Compose decision](docs/Keyloom-ADR-0002.md) · [Provider layout](docs/Keyloom-ADR-0003.md) · [Service definitions](compose.yaml)
 

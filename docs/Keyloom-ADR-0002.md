@@ -32,4 +32,4 @@ A healthy container only indicates readiness. Correctness still depends on the R
 
 ## Reversal
 
-Run `docker compose down` and resume using independently started backends on the original loopback addresses. No persisted entity, adapter or application configuration changes are required.
+Run `docker compose down`, and `docker compose -f compose.floci.yaml down` if Floci is running. Resume using independently started backends on the original loopback addresses. No persisted entity, adapter or application configuration changes are required.
