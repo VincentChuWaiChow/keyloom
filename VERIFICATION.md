@@ -38,7 +38,7 @@ The tests hold no cloud credentials and every database endpoint is a loopback ad
 
 ### Floci
 
-[Floci](https://floci.io) provides independent reimplementations of cloud APIs. `scripts/test-local.sh floci` runs the DynamoDB, Cosmos and Oracle contracts against the images in [compose.floci.yaml](compose.floci.yaml). Oracle uses the SDK's Cloudsim mode there, because Floci emulates the cloud API and the vendor container serves the on-premises one. Floci has no Tencent equivalent, so MongoDB has no Floci run. A Floci pass is a second opinion on the adapter's request handling. It is weaker evidence than the vendor's own image and is no evidence for the managed service.
+[Floci](https://floci.io) provides independent reimplementations of cloud APIs. `scripts/test-local.sh floci` runs the DynamoDB, Cosmos, Firestore and Oracle contracts against the images in [compose.floci.yaml](compose.floci.yaml). Oracle uses the SDK's Cloudsim mode there, because Floci emulates the cloud API and the vendor container serves the on-premises one. Floci has no Tencent equivalent and does not implement Bigtable data calls, so MongoDB and Bigtable have no Floci run. A Floci pass is a second opinion on the adapter's request handling. It is weaker evidence than the vendor's own image and is no evidence for the managed service.
 
 ## Docker development bundle
 
@@ -53,7 +53,7 @@ The new [Compose definition](compose.yaml) starts only local services. See [loca
 | Docker runtime | Not run on 18 December, because the workspace had no accessible Docker daemon. Passed on 25 December, see [Docker acceptance run](#docker-acceptance-run). |
 | Cosmos and managed services | No service run on 18 December. Cosmos passed in the Docker acceptance run. Managed services remain untested. |
 
-See [the recorded checks](evidence/compose-checks.json) and [host test results](evidence/host-development.txt). To repeat the Docker acceptance run on a clean local engine, execute `bash scripts/test-local.sh`, confirm 13 passing tests with zero ignored and check `docker compose ps` for four healthy services.
+See [the recorded checks](evidence/compose-checks.json) and [host test results](evidence/host-development.txt). To repeat the Docker acceptance run on a clean local engine, execute `bash scripts/test-local.sh`, confirm that no test failed or was ignored and check `docker compose ps` for six healthy services.
 
 ## Continuous integration
 
@@ -98,7 +98,7 @@ cargo test --locked --all-features --test contract -- --ignored --nocapture --sk
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-The second command reproduces the four integration tests from the 18 December host run. On an appropriate emulator runner, remove the skip flag for all five. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the five integration tests.
+The second command runs every integration test except Cosmos. On an appropriate emulator runner, remove the skip flag. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the integration tests.
 
 ## Managed verification runner
 
@@ -122,6 +122,6 @@ EP_TEST_RESOURCE=ep_test_matches EP_CONFIRM=aws/ep_test_matches \
   cargo run --locked --features managed --example verify_managed -- aws
 ```
 
-Change the provider in both positions for the other rows. The runner emits a unique probe ID and removes that record on success. A failure or 120-second timeout can leave the record behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All four missing-configuration paths were tested. No positive live run took place.
+Change the provider in both positions for the other rows. The runner emits a unique probe ID and removes that record on success. A failure or 120-second timeout can leave the record behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All six missing-configuration paths were tested. No positive live run took place.
 
 A successful result only covers the selected endpoint's single-item behavior. Record the vetted target identity, engine version, region, client settings, source digest, time and exit status. Separately validate real GSI propagation, managed failover, security controls, load and fault recovery against your workload's acceptance criteria before production release.
