@@ -1,0 +1,19 @@
+bash scripts/test-local.sh dynamodb
+https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243587
+
+running 10 tests
+test corrupted_identity_does_not_escape_repository ... ok
+test aws::cannot_overwrite_metadata ... ok
+test independent_events_spread_even_for_one_match ... ok
+test memory_contract ... ok
+test reject_ambiguous_or_unbounded_keys ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test tournament_golden_keys ... ok
+test skew_and_single_item_control ... ok
+test aws::synthetic_contract ... ok
+test aws::native_contract ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+
+SERVICE    STATUS                    IMAGE
+dynamodb   Up 56 seconds (healthy)   amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+1 of 1 services healthy

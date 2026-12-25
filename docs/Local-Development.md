@@ -19,12 +19,15 @@ The helper validates Compose, starts the selected service, waits up to 240 secon
 | `oracle` | [Oracle NoSQL Community Edition](https://github.com/oracle/docker-images/tree/main/NoSQL), KVLite plus HTTP Proxy | `http://127.0.0.1:18081` | `oracle` |
 | `mongo` | [MongoDB Community 7.0.16](https://hub.docker.com/_/mongo), MongoDB protocol checks | `mongodb://127.0.0.1:27018/?directConnection=true` | `mongo` |
 | `all` or no argument | All four services | All four endpoints | The four features above |
+| `floci` | [Floci](https://floci.io) emulators for AWS, Azure and OCI, from [compose.floci.yaml](../compose.floci.yaml) | `http://127.0.0.1:4566`, `http://localhost:4577`, `http://127.0.0.1:4599` | `dynamodb`, `emulator`, `oracle` |
 
 For the whole suite, use the following command.
 
 ```sh
 bash scripts/test-local.sh
 ```
+
+The `floci` argument runs the DynamoDB, Cosmos and Oracle contracts against Floci in a separate Compose project, so it can run beside the vendor services. It sets `KEYLOOM_TEST_TARGET=floci` for the tests. Every other argument uses the vendor images. Remove the Floci containers with `docker compose -f compose.floci.yaml down --volumes`.
 
 When starting one service, Compose leaves any previously started services running. Run `docker compose ps --all` to inspect them.
 
@@ -63,7 +66,7 @@ Use `docker compose down` to remove the containers and project network. Use `doc
 |---|---|
 | Address in use | Free the loopback port before starting. Changes to a mapping also require matching changes in the Rust tests. |
 | DynamoDB returns HTTP 400 at the root | An unsigned GET is expected to return `MissingAuthenticationToken`. The health check verifies that response. Use the SDK for signed requests. |
-| Cosmos is still starting | Inspect `docker compose logs --tail 80 cosmos`. The health check polls the internal ready endpoint. Keep HTTP and disable binary encoding for this emulator. The Azure SDK can attempt automatic VM metadata discovery on startup. Use a development environment that permits the SDK or select other adapters. |
+| Cosmos is still starting | Inspect `docker compose logs --tail 80 cosmos`. The health check polls the internal ready endpoint. Keep HTTP and disable binary encoding for this emulator. The Azure SDK can attempt automatic VM metadata discovery on startup. It sends one request to the link-local address 169.254.169.254 and falls back to a generated ID when nothing answers. Use a development environment that permits the SDK or select other adapters. |
 | Oracle is unhealthy | Verify free disk space in Docker's Linux VM and inspect its logs. Readiness requires a listening proxy and a successful KVLite ping. The Rust client connects only to the proxy. |
 | MongoDB exits immediately | Inspect the container log for CPU or storage errors. MongoDB is a standalone instance. TencentDB routing, failover and authentication require separate tests. |
 | A service times out | Check the container logs and Docker resource allocation. Start one service to isolate the cause. Run the helper again after the service is healthy. |

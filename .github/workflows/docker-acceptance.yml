@@ -1,0 +1,87 @@
+name: Docker acceptance
+
+# Runs scripts/test-local.sh against real local containers. Formatting and lint checks
+# do not belong here. No secrets are used, and the managed example never runs.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/docker-acceptance.yml
+      - Cargo.lock
+      - Cargo.toml
+      - compose*.yaml
+      - examples/tournament/**
+      - scripts/test-local.sh
+      - src/**
+      - tests/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-acceptance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: 1.100.1
+
+# Naming bash turns on pipefail, so a test failure is not hidden by tee.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  acceptance:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: dynamodb
+            services: 1
+            tests: aws::native_contract aws::synthetic_contract
+          - target: mongo
+            services: 1
+            tests: mongo_contract
+          - target: oracle
+            services: 1
+            tests: oracle_local_contract
+          - target: cosmos
+            services: 1
+            tests: cosmos_local_contract
+          - target: all
+            services: 4
+            tests: aws::native_contract aws::synthetic_contract mongo_contract oracle_local_contract cosmos_local_contract
+          - target: floci
+            services: 3
+            tests: aws::native_contract aws::synthetic_contract oracle_local_contract cosmos_local_contract
+    env:
+      COMPOSE_FILE: ${{ matrix.target == 'floci' && 'compose.floci.yaml' || 'compose.yaml' }}
+      TARGET: ${{ matrix.target }}
+      EXPECTED_SERVICES: ${{ matrix.services }}
+      EXPECTED_TESTS: ${{ matrix.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Run scripts/test-local.sh
+        run: bash scripts/test-local.sh "$TARGET" 2>&1 | tee "$RUNNER_TEMP/run.log"
+      # A feature gate that silently dropped a test would still exit zero, so check by name.
+      - name: Confirm each integration test ran and each service is healthy
+        run: |
+          for test in $EXPECTED_TESTS; do
+            grep -Fx "test $test ... ok" "$RUNNER_TEMP/run.log"
+          done
+          grep -E '^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "$RUNNER_TEMP/run.log"
+          docker compose ps --all --format 'table {{.Service}}\t{{.Status}}\t{{.Image}}'
+          healthy=$(docker compose ps --all --format '{{.Service}} {{.Health}}' | grep -c ' healthy$')
+          echo "$healthy of $EXPECTED_SERVICES services healthy"
+          test "$healthy" -eq "$EXPECTED_SERVICES"
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --tail 200

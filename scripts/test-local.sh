@@ -4,25 +4,30 @@ set -euo pipefail
 cd "$(dirname -- "$0")/.."
 
 usage() {
-    echo "Usage: bash scripts/test-local.sh [all|dynamodb|cosmos|oracle|mongo]"
+    echo "Usage: bash scripts/test-local.sh [all|dynamodb|cosmos|oracle|mongo|floci]"
 }
 if (( $# > 1 )); then usage >&2; exit 2; fi
 choice=${1:-all}
 services=()
+compose_file=compose.yaml
+# Set on every path so an inherited value cannot redirect a run.
+export KEYLOOM_TEST_TARGET=vendor
 case "$choice" in
     all) features=dynamodb,emulator,oracle,mongo ;;
     cosmos) features=emulator; services=(cosmos) ;;
     dynamodb|oracle|mongo) features="$choice"; services=("$choice") ;;
+    floci) features=dynamodb,emulator,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
 
 command -v cargo >/dev/null || { echo "Install Rust and Cargo first." >&2; exit 1; }
-compose=(docker compose -f compose.yaml)
+compose=(docker compose -f "$compose_file")
 "${compose[@]}" config --quiet
-if ! "${compose[@]}" up --detach --wait --wait-timeout 240 "${services[@]}"; then
+# macOS ships Bash 3.2, where set -u rejects a plain expansion of an empty array.
+if ! "${compose[@]}" up --detach --wait --wait-timeout 240 ${services[@]+"${services[@]}"}; then
     "${compose[@]}" ps --all >&2 || true
-    echo "Startup failed. Check docker compose logs --tail 80 in the project root." >&2
+    echo "Startup failed. Check docker compose -f $compose_file logs --tail 80 in the project root." >&2
     exit 1
 fi
 # Feature gates in tests/contract.rs select only the requested backends.

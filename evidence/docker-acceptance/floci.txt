@@ -1,0 +1,23 @@
+bash scripts/test-local.sh floci
+https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243673
+
+running 12 tests
+test corrupted_identity_does_not_escape_repository ... ok
+test aws::cannot_overwrite_metadata ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test independent_events_spread_even_for_one_match ... ok
+test memory_contract ... ok
+test oracle_local_contract ... ok
+test reject_ambiguous_or_unbounded_keys ... ok
+test cosmos_local_contract ... ok
+test tournament_golden_keys ... ok
+test aws::native_contract ... ok
+test aws::synthetic_contract ... ok
+test skew_and_single_item_control ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+
+SERVICE     STATUS                        IMAGE
+floci-aws   Up About a minute (healthy)   floci/floci:2.7.0@sha256:a1e100040c3930a17ac3cf475a26688bd9c11b87ddfed37a3064259312338687
+floci-az    Up About a minute (healthy)   floci/floci-az:0.20.0@sha256:8e1a114d6c322691e48880dfb8f52b42b62808d86366b962621f948b0aa637f3
+floci-oci   Up About a minute (healthy)   floci/floci-oci:0.9.1@sha256:b5b27a712c5fdf153d19fb09bad98919939f834371afb45d0e90d751881ebf6f
+3 of 3 services healthy

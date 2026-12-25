@@ -1,0 +1,17 @@
+# Floci emulators as a second local target beside compose.yaml. No cloud credentials required.
+# Each is an independent reimplementation, so a pass here is not evidence for the managed service.
+# The Docker socket is not mounted: the APIs under test run inside these containers.
+name: keyloom-floci
+
+services:
+  floci-aws:
+    image: floci/floci:2.7.0@sha256:a1e100040c3930a17ac3cf475a26688bd9c11b87ddfed37a3064259312338687
+    ports: ["127.0.0.1:4566:4566"]
+
+  floci-az:
+    image: floci/floci-az:0.20.0@sha256:8e1a114d6c322691e48880dfb8f52b42b62808d86366b962621f948b0aa637f3
+    ports: ["127.0.0.1:4577:4577"]
+
+  floci-oci:
+    image: floci/floci-oci:0.9.1@sha256:b5b27a712c5fdf153d19fb09bad98919939f834371afb45d0e90d751881ebf6f
+    ports: ["127.0.0.1:4599:4599"]

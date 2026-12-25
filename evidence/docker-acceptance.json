@@ -1,0 +1,167 @@
+{
+  "package": "keyloom",
+  "version": "0.1.0",
+  "run_date": "2026-12-25",
+  "run": "https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741",
+  "attempt": 1,
+  "conclusion": "success",
+  "commit": "6dbcaf2f1489473e43e6b8ab571e9997f1d6d4dcf8dba85c51d3467d724ebcc3",
+  "runner_image": "ubuntu24/20261129.29",
+  "rust": "rustc 1.100.1",
+  "targets": {
+    "all": {
+      "conclusion": "success",
+      "job": "https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243466",
+      "passed": 13,
+      "failed": 0,
+      "ignored": 0,
+      "healthy_services": 4,
+      "expected_services": 4,
+      "images": [
+        "amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86",
+        "ghcr.io/oracle/nosql:latest-ce@sha256:5b2033daafcc49de81e31a1a1d6d13f4751be49e157ebe867d6f30fcc4e93524",
+        "mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37",
+        "mongo:7.0.16@sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a"
+      ],
+      "tests": [
+        "aws::cannot_overwrite_metadata",
+        "aws::native_contract",
+        "aws::synthetic_contract",
+        "corrupted_identity_does_not_escape_repository",
+        "cosmos_local_contract",
+        "every_write_belongs_to_exactly_one_read_partition",
+        "independent_events_spread_even_for_one_match",
+        "memory_contract",
+        "mongo_contract",
+        "oracle_local_contract",
+        "reject_ambiguous_or_unbounded_keys",
+        "skew_and_single_item_control",
+        "tournament_golden_keys"
+      ]
+    },
+    "cosmos": {
+      "conclusion": "success",
+      "job": "https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243208",
+      "passed": 8,
+      "failed": 0,
+      "ignored": 0,
+      "healthy_services": 1,
+      "expected_services": 1,
+      "images": [
+        "mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-latest@sha256:84c17aaea89478e4bad9a6136ef3980952c4e19d482d82306c8d756127082c37"
+      ],
+      "tests": [
+        "corrupted_identity_does_not_escape_repository",
+        "cosmos_local_contract",
+        "every_write_belongs_to_exactly_one_read_partition",
+        "independent_events_spread_even_for_one_match",
+        "memory_contract",
+        "reject_ambiguous_or_unbounded_keys",
+        "skew_and_single_item_control",
+        "tournament_golden_keys"
+      ]
+    },
+    "dynamodb": {
+      "conclusion": "success",
+      "job": "https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243587",
+      "passed": 10,
+      "failed": 0,
+      "ignored": 0,
+      "healthy_services": 1,
+      "expected_services": 1,
+      "images": [
+        "amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86"
+      ],
+      "tests": [
+        "aws::cannot_overwrite_metadata",
+        "aws::native_contract",
+        "aws::synthetic_contract",
+        "corrupted_identity_does_not_escape_repository",
+        "every_write_belongs_to_exactly_one_read_partition",
+        "independent_events_spread_even_for_one_match",
+        "memory_contract",
+        "reject_ambiguous_or_unbounded_keys",
+        "skew_and_single_item_control",
+        "tournament_golden_keys"
+      ]
+    },
+    "floci": {
+      "conclusion": "success",
+      "job": "https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243673",
+      "passed": 12,
+      "failed": 0,
+      "ignored": 0,
+      "healthy_services": 3,
+      "expected_services": 3,
+      "images": [
+        "floci/floci-az:0.20.0@sha256:8e1a114d6c322691e48880dfb8f52b42b62808d86366b962621f948b0aa637f3",
+        "floci/floci-oci:0.9.1@sha256:b5b27a712c5fdf153d19fb09bad98919939f834371afb45d0e90d751881ebf6f",
+        "floci/floci:2.7.0@sha256:a1e100040c3930a17ac3cf475a26688bd9c11b87ddfed37a3064259312338687"
+      ],
+      "tests": [
+        "aws::cannot_overwrite_metadata",
+        "aws::native_contract",
+        "aws::synthetic_contract",
+        "corrupted_identity_does_not_escape_repository",
+        "cosmos_local_contract",
+        "every_write_belongs_to_exactly_one_read_partition",
+        "independent_events_spread_even_for_one_match",
+        "memory_contract",
+        "oracle_local_contract",
+        "reject_ambiguous_or_unbounded_keys",
+        "skew_and_single_item_control",
+        "tournament_golden_keys"
+      ]
+    },
+    "mongo": {
+      "conclusion": "success",
+      "job": "https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243579",
+      "passed": 8,
+      "failed": 0,
+      "ignored": 0,
+      "healthy_services": 1,
+      "expected_services": 1,
+      "images": [
+        "mongo:7.0.16@sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a"
+      ],
+      "tests": [
+        "corrupted_identity_does_not_escape_repository",
+        "every_write_belongs_to_exactly_one_read_partition",
+        "independent_events_spread_even_for_one_match",
+        "memory_contract",
+        "mongo_contract",
+        "reject_ambiguous_or_unbounded_keys",
+        "skew_and_single_item_control",
+        "tournament_golden_keys"
+      ]
+    },
+    "oracle": {
+      "conclusion": "success",
+      "job": "https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741/job/160186243426",
+      "passed": 8,
+      "failed": 0,
+      "ignored": 0,
+      "healthy_services": 1,
+      "expected_services": 1,
+      "images": [
+        "ghcr.io/oracle/nosql:latest-ce@sha256:5b2033daafcc49de81e31a1a1d6d13f4751be49e157ebe867d6f30fcc4e93524"
+      ],
+      "tests": [
+        "corrupted_identity_does_not_escape_repository",
+        "every_write_belongs_to_exactly_one_read_partition",
+        "independent_events_spread_even_for_one_match",
+        "memory_contract",
+        "oracle_local_contract",
+        "reject_ambiguous_or_unbounded_keys",
+        "skew_and_single_item_control",
+        "tournament_golden_keys"
+      ]
+    }
+  },
+  "managed": {
+    "aws": "NOT_RUN",
+    "azure": "NOT_RUN",
+    "oci": "NOT_RUN",
+    "tencent": "NOT_RUN"
+  }
+}

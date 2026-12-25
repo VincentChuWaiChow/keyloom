@@ -9,6 +9,20 @@ use model::{Index, Layout, Match, sample};
 mod support;
 use support::contract;
 
+/// Both targets are fixed loopback addresses, so no setting can reach a cloud account.
+#[cfg(any(feature = "dynamodb", feature = "emulator", feature = "oracle"))]
+fn local_endpoint(vendor: &'static str, floci: &'static str) -> &'static str {
+    if use_floci() { floci } else { vendor }
+}
+#[cfg(any(feature = "dynamodb", feature = "emulator", feature = "oracle"))]
+fn use_floci() -> bool {
+    match std::env::var("KEYLOOM_TEST_TARGET").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("vendor") => false,
+        Ok("floci") => true,
+        other => panic!("KEYLOOM_TEST_TARGET must be vendor or floci, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn memory_contract() -> Result<()> {
     contract(&Repository::new(Memory::default())).await
@@ -131,7 +145,10 @@ mod aws {
     fn local_client() -> Client {
         let config = Config::builder()
             .behavior_version(BehaviorVersion::latest())
-            .endpoint_url("http://127.0.0.1:18000")
+            .endpoint_url(local_endpoint(
+                "http://127.0.0.1:18000",
+                "http://127.0.0.1:4566",
+            ))
             .region(Region::new("us-east-1"))
             .credentials_provider(Credentials::new("local", "local", None, None, "local"))
             .build();
@@ -289,10 +306,19 @@ async fn corrupted_identity_does_not_escape_repository() -> Result<()> {
 #[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
 async fn oracle_local_contract() -> Result<()> {
     use oracle_nosql_rust_sdk::{HandleBuilder, HandleMode, TableRequest};
+    // Floci emulates the cloud API, which the SDK reaches locally through Cloudsim mode.
+    let mode = if use_floci() {
+        HandleMode::Cloudsim
+    } else {
+        HandleMode::Onprem
+    };
     let handle = HandleBuilder::new()
-        .mode(HandleMode::Onprem)
+        .mode(mode)
         .map_err(Error::storage)?
-        .endpoint("http://127.0.0.1:18081")
+        .endpoint(local_endpoint(
+            "http://127.0.0.1:18081",
+            "http://127.0.0.1:4599",
+        ))
         .map_err(Error::storage)?
         .build()
         .await
@@ -334,7 +360,10 @@ async fn cosmos_local_contract() -> Result<()> {
         AccountEndpoint, AccountReference, CosmosClient, RoutingStrategy,
         models::ContainerProperties, options::BinaryEncodingOptions,
     };
-    let endpoint: AccountEndpoint = "http://localhost:8081".parse().map_err(Error::storage)?;
+    let endpoint: AccountEndpoint =
+        local_endpoint("http://localhost:8081", "http://localhost:4577")
+            .parse()
+            .map_err(Error::storage)?;
     // Microsoft's public local emulator key. No cloud account is used.
     let account=AccountReference::with_authentication_key(endpoint,azure_core::credentials::Secret::from(
         "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==".to_owned()));
