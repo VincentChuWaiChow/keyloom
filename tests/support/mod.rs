@@ -36,6 +36,10 @@ pub async fn contract<B: Backend<Match>>(repo: &Repository<Match, B>) -> Result<
     ));
     assert!(matches!(repo.delete(&fresh).await, Err(Error::KeyMismatch)));
     fresh.value.match_id.pop();
+    // A replace that changes nothing must still use up the token.
+    repo.replace(&fresh).await?;
+    assert!(matches!(repo.replace(&fresh).await, Err(Error::Conflict)));
+    let fresh = repo.get(&k).await?.unwrap();
     repo.delete(&fresh).await?;
     assert!(repo.get(&k).await?.is_none());
     assert!(matches!(repo.replace(&fresh).await, Err(Error::Conflict)));

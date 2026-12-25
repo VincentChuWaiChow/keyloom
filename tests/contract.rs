@@ -29,6 +29,17 @@ async fn memory_contract() -> Result<()> {
 }
 
 #[test]
+fn json_payloads_keep_every_float_bit() -> Result<()> {
+    // serde_json changes the last digit of this value without its float_roundtrip feature.
+    let value = 3.9285714285714293_f64;
+    assert_eq!(
+        serde_json::from_str::<f64>(&serde_json::to_string(&value)?)?,
+        value
+    );
+    Ok(())
+}
+
+#[test]
 fn reject_ambiguous_or_unbounded_keys() {
     for bad in ["", "a#b", "a/b", "x?", "x%23", "A B", &"X".repeat(129)] {
         assert!(Key::new(bad, "ok").is_err());
