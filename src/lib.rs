@@ -4,14 +4,11 @@
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, future::Future, marker::PhantomData, sync::Mutex};
 
-#[cfg(feature = "cosmos")]
-pub mod cosmos;
-#[cfg(feature = "dynamodb")]
-pub mod dynamodb;
+pub mod aws;
+pub mod azure;
 pub mod keys;
 #[cfg(feature = "mongo")]
 pub mod mongo;
-#[cfg(feature = "oracle")]
 pub mod oracle;
 
 pub type Result<T> = std::result::Result<T, Error>;

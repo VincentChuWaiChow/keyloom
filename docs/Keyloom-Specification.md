@@ -21,7 +21,7 @@ The crate has no query language, cross-cloud transaction, automatic index provis
 
 ## 2. Public Rust contract
 
-**KL-01 · Packaging.** Both the Cargo package and Rust import are `keyloom`. The default feature set includes the memory backend and key helpers with no cloud SDK. Enable `dynamodb`, `cosmos`, `oracle` or `mongo` as required. The `emulator` feature adds Cosmos test support. The `managed` feature builds all adapters for the opt-in verification example. Publishing is disabled.
+**KL-01 · Packaging.** Both the Cargo package and Rust import are `keyloom`. The default feature set includes the memory backend and key helpers with no cloud SDK. Adapters live in `keyloom::<provider>::<database>` and are enabled one at a time with `dynamodb`, `cosmos`, `oracle-nosql` or `mongo`. The features `aws`, `azure` and `oracle` enable every adapter of that provider. `mongo` is a protocol, not a provider, and stays at the crate root. The `cosmos-emulator` feature adds Cosmos test support. The `managed` feature builds all adapters for the opt-in verification example. Publishing is disabled.
 
 **KL-02 · Identity.** An entity implements `Serialize + DeserializeOwned + Send + Sync` and returns `Result<Key>` from `key(&self)`. The key is the ordered pair `(partition, id)`. Each component must contain 1–128 bytes from `A-Z a-z 0-9 . _ -`. Values are case-sensitive. Empty values, spaces, delimiter characters and non-ASCII bytes fail with `InvalidKey`. Display names belong in the payload. Tenant-local identifiers must include an unambiguous scope or use separately authorized storage.
 

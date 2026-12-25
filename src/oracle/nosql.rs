@@ -5,7 +5,7 @@ use oracle_nosql_rust_sdk::{
     types::{Consistency, MapValue},
 };
 
-pub struct Oracle {
+pub struct OracleNosql {
     pub handle: Handle,
     pub table: String,
 }
@@ -13,7 +13,7 @@ fn row(k: &Key) -> MapValue {
     MapValue::new().str("pk", k.partition()).str("id", k.id())
 }
 
-impl<T: Entity> Backend<T> for Oracle {
+impl<T: Entity> Backend<T> for OracleNosql {
     type Version = Version;
     async fn read(&self, k: &Key) -> Result<Option<(T, Version)>> {
         let r = GetRequest::new(&self.table)

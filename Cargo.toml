@@ -7,12 +7,21 @@ description = "Typed, conditional entity persistence with explicit access paths"
 
 [features]
 default = []
-managed = ["dynamodb","cosmos","azure_data_cosmos/key_auth","oracle","mongo"]
-emulator = ["cosmos", "azure_data_cosmos/key_auth", "azure_data_cosmos/control_plane"]
+
+# One feature per database. Applications should enable these.
+cosmos = ["dep:azure_data_cosmos", "dep:azure_core"]
 dynamodb = ["dep:aws-sdk-dynamodb"]
-cosmos = ["dep:azure_data_cosmos","dep:azure_core"]
 mongo = ["dep:mongodb"]
-oracle = ["dep:oracle-nosql-rust-sdk"]
+oracle-nosql = ["dep:oracle-nosql-rust-sdk"]
+
+# Every database of one provider. These grow when an adapter is added.
+aws = ["dynamodb"]
+azure = ["cosmos"]
+oracle = ["oracle-nosql"]
+
+# For this repository's own checks.
+cosmos-emulator = ["cosmos", "azure_data_cosmos/key_auth", "azure_data_cosmos/control_plane"]
+managed = ["aws", "azure", "azure_data_cosmos/key_auth", "mongo", "oracle"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

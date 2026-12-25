@@ -13,10 +13,10 @@ compose_file=compose.yaml
 # Set on every path so an inherited value cannot redirect a run.
 export KEYLOOM_TEST_TARGET=vendor
 case "$choice" in
-    all) features=dynamodb,emulator,oracle,mongo ;;
-    cosmos) features=emulator; services=(cosmos) ;;
+    all) features=dynamodb,cosmos-emulator,oracle,mongo ;;
+    cosmos) features=cosmos-emulator; services=(cosmos) ;;
     dynamodb|oracle|mongo) features="$choice"; services=("$choice") ;;
-    floci) features=dynamodb,emulator,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci ;;
+    floci) features=dynamodb,cosmos-emulator,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac

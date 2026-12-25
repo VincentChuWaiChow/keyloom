@@ -15,11 +15,11 @@ The helper validates Compose, starts the selected service, waits up to 240 secon
 | Helper argument | Docker image and role | Host endpoint | Cargo feature |
 |---|---|---|---|
 | `dynamodb` | [DynamoDB Local 3.3.2](https://hub.docker.com/r/amazon/dynamodb-local/tags) | `http://127.0.0.1:18000` | `dynamodb` |
-| `cosmos` | [Cosmos DB for NoSQL Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux) | `http://localhost:8081` | `emulator` |
+| `cosmos` | [Cosmos DB for NoSQL Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux) | `http://localhost:8081` | `cosmos-emulator` |
 | `oracle` | [Oracle NoSQL Community Edition](https://github.com/oracle/docker-images/tree/main/NoSQL), KVLite plus HTTP Proxy | `http://127.0.0.1:18081` | `oracle` |
 | `mongo` | [MongoDB Community 7.0.16](https://hub.docker.com/_/mongo), MongoDB protocol checks | `mongodb://127.0.0.1:27018/?directConnection=true` | `mongo` |
 | `all` or no argument | All four services | All four endpoints | The four features above |
-| `floci` | [Floci](https://floci.io) emulators for AWS, Azure and OCI, from [compose.floci.yaml](../compose.floci.yaml) | `http://127.0.0.1:4566`, `http://localhost:4577`, `http://127.0.0.1:4599` | `dynamodb`, `emulator`, `oracle` |
+| `floci` | [Floci](https://floci.io) emulators for AWS, Azure and OCI, from [compose.floci.yaml](../compose.floci.yaml) | `http://127.0.0.1:4566`, `http://localhost:4577`, `http://127.0.0.1:4599` | `dynamodb`, `cosmos-emulator`, `oracle` |
 
 For the whole suite, use the following command.
 
@@ -44,7 +44,7 @@ For all four services without Bash, including from PowerShell, run these command
 
 ```sh
 docker compose up --detach --wait --wait-timeout 240
-cargo test --locked --features dynamodb,emulator,oracle,mongo --test contract -- --include-ignored
+cargo test --locked --features dynamodb,cosmos-emulator,oracle,mongo --test contract -- --include-ignored
 ```
 
 Regular `cargo test` skips the service tests. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode and a direct MongoDB connection.

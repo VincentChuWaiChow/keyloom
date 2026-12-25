@@ -50,7 +50,7 @@ async fn check(provider: &str) -> Check<()> {
                 .credentials_provider(creds)
                 .region(Region::new(required("AWS_REGION")?))
                 .build();
-            run(keyloom::dynamodb::Dynamo::new(
+            run(keyloom::aws::dynamodb::Dynamo::new(
                 Client::from_conf(config),
                 target,
             ))
@@ -83,7 +83,7 @@ async fn check(provider: &str) -> Check<()> {
                 .database_client(&required("EP_DATABASE")?)
                 .container_client(&target, None)
                 .await?;
-            run(keyloom::cosmos::Cosmos(container)).await
+            run(keyloom::azure::cosmos::Cosmos(container)).await
         }
         "oci" => {
             let handle = oracle_nosql_rust_sdk::HandleBuilder::new()
@@ -95,7 +95,7 @@ async fn check(provider: &str) -> Check<()> {
                 .compartment_id(&required("EP_OCI_COMPARTMENT")?)?
                 .build()
                 .await?;
-            run(keyloom::oracle::Oracle {
+            run(keyloom::oracle::nosql::OracleNosql {
                 handle,
                 table: target,
             })

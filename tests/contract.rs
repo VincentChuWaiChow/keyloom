@@ -10,11 +10,11 @@ mod support;
 use support::contract;
 
 /// Both targets are fixed loopback addresses, so no setting can reach a cloud account.
-#[cfg(any(feature = "dynamodb", feature = "emulator", feature = "oracle"))]
+#[allow(dead_code)] // Unused when no enabled adapter has a Floci target.
 fn local_endpoint(vendor: &'static str, floci: &'static str) -> &'static str {
     if use_floci() { floci } else { vendor }
 }
-#[cfg(any(feature = "dynamodb", feature = "emulator", feature = "oracle"))]
+#[allow(dead_code)] // Unused when no enabled adapter has a Floci target.
 fn use_floci() -> bool {
     match std::env::var("KEYLOOM_TEST_TARGET").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("vendor") => false,
@@ -140,7 +140,7 @@ mod aws {
         },
     };
     use keyloom::Entity;
-    use keyloom::dynamodb::{Dynamo, base_key};
+    use keyloom::aws::dynamodb::{Dynamo, base_key};
     use std::collections::BTreeSet;
     fn local_client() -> Client {
         let config = Config::builder()
@@ -301,7 +301,7 @@ async fn corrupted_identity_does_not_escape_repository() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "oracle")]
+#[cfg(feature = "oracle-nosql")]
 #[tokio::test]
 #[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
 async fn oracle_local_contract() -> Result<()> {
@@ -335,7 +335,7 @@ async fn oracle_local_contract() -> Result<()> {
         .wait_for_completion_ms(&handle, 30000, 300)
         .await
         .map_err(Error::storage)?;
-    let repo = Repository::new(keyloom::oracle::Oracle {
+    let repo = Repository::new(keyloom::oracle::nosql::OracleNosql {
         handle,
         table: table.clone(),
     });
@@ -352,7 +352,7 @@ async fn oracle_local_contract() -> Result<()> {
     result
 }
 
-#[cfg(feature = "emulator")]
+#[cfg(feature = "cosmos-emulator")]
 #[tokio::test]
 #[ignore = "requires Azure Cosmos DB Linux emulator vNext at localhost:8081"]
 async fn cosmos_local_contract() -> Result<()> {
@@ -386,7 +386,7 @@ async fn cosmos_local_contract() -> Result<()> {
             .container_client("matches", None)
             .await
             .map_err(Error::storage)?;
-        contract(&Repository::new(keyloom::cosmos::Cosmos(container))).await
+        contract(&Repository::new(keyloom::azure::cosmos::Cosmos(container))).await
     }
     .await;
     db.delete(None).await.map_err(Error::storage)?;

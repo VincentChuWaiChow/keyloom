@@ -76,16 +76,20 @@ The sample assumes globally unique match IDs within a collection. Key components
 
 ## Select a backend
 
+Adapters are grouped by cloud provider, then by database. Enable the feature for one database, or a provider feature (`aws`, `azure`, `oracle`) for all of its databases. A provider feature grows when an adapter is added, so prefer the database feature in an application.
+
 Supply long-lived clients configured by the host for credentials, transport, timeouts and SDK retries. Use dedicated tables or collections. Full replacements discard fields outside this mapper's schema.
 
-| Feature and constructor | Required shape | Conditional writes | Verification |
-|---|---|---|---|
-| `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, JSON string `payload`, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
-| `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator |
-| `oracle` · `Oracle { handle, table }` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
-| `mongo` · `Mongo(collection)` | MongoDB Collection<Document>, `_id = pk#id`, nested BSON payload, string `rev` | Insert, then exact _id and revision filter | MongoDB 7.0.16 locally. TencentDB unverified |
+| Module | Feature and constructor | Required shape | Conditional writes | Verification |
+|---|---|---|---|---|
+| `aws::dynamodb` | `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, JSON string `payload`, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
+| `azure::cosmos` | `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator |
+| `oracle::nosql` | `oracle-nosql` · `OracleNosql { handle, table }` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
+| `mongo` | `mongo` · `Mongo(collection)` | MongoDB Collection<Document>, `_id = pk#id`, nested BSON payload, string `rev` | Insert, then exact _id and revision filter | MongoDB 7.0.16 locally. TencentDB unverified |
 
-Import each constructor from its feature module under `keyloom`. The in-memory adapter uses a mutex and JSON and has no persistence. For Oracle NoSQL use a table such as
+`mongo` sits outside the providers because it speaks a protocol that several of them host. MongoDB Atlas, Amazon DocumentDB, Azure DocumentDB, TencentDB for MongoDB and Firestore Enterprise all accept MongoDB clients. None has been tested here, so no provider module claims them.
+
+The in-memory adapter uses a mutex and JSON and has no persistence. For Oracle NoSQL use a table such as
 
 ```sql
 CREATE TABLE Matches (pk STRING, id STRING, payload STRING, PRIMARY KEY (SHARD(pk), id))
@@ -119,7 +123,7 @@ For eight shards the same match uses `TOURNAMENT#WINTER2024#REGION#NA-EAST#SHARD
 In the tournament example, configure the adapter with your AWS SDK client and share one index definition for both directions.
 
 ```rust
-use keyloom::{Repository, dynamodb::Dynamo, keys::Shards};
+use keyloom::{Repository, aws::dynamodb::Dynamo, keys::Shards};
 use model::{Match, Index, Layout};
 let index = Index { layout: Layout::Native, shards: Shards::new(1)? };
 let db = Dynamo::new(client, "Matches").with_projection(move |m| index.project(m));
