@@ -2,7 +2,7 @@
 
 ## Overview
 
-Two pull requests, and a third if typed attributes are chosen. Marshalling comes first, because it fixes records that get stuck today and because the mapping uses its limits.
+Two pull requests, and a third if typed attributes are chosen. Marshalling comes first, because it stops new records from getting stuck and because the mapping uses its limits.
 
 **Before task 1:** [PR 6](https://github.com/VincentChuWaiChow/keyloom/pull/6) must be in `main`. The code for [Eloquent-style methods](../eloquent-style-methods/tasks.md) in [PR 8](https://github.com/VincentChuWaiChow/keyloom/pull/8) and the follow-up of PR 6 change the same functions. Neither has to come first. Start each pull request from the current `main`, and bring in the other when it is merged. If this work comes first, `Backend::write` keeps returning `Result<()>`.
 
@@ -15,24 +15,24 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
     - _Requirements: 6.7_
   - [ ] 1.2 Add `Limits` with the constants for JSON text, DynamoDB, Bigtable, Cosmos DB, MongoDB, Oracle NoSQL and `PORTABLE`, the public methods to build limits for a service outside Keyloom, and the walk through a value that keeps the path. Look for repeated names in structs too, because a tagged enum can repeat its tag
     - _Requirements: 6.2, 6.3, 6.4, 6.5, 6.7, 6.9, 12.1_
-  - [ ] 1.3 Add the trait `Marshaler` and `JsonText`, with the size limit, the key limit and the decoding step, and `Limits::check` on top of it. Leave out the text of a Serde error that can quote a value
+  - [ ] 1.3 Add the trait `Marshaler` and `JsonText`, with the size limit, the key limit and the decoding step, and `Limits::check` on top of it. For the limits of Cosmos DB, also decode the text in the form in which that service returns it. Leave out the text of a Serde error that can quote a value
     - _Requirements: 5.3, 6.1, 6.6, 6.8, 7.1, 7.2, 7.3, 7.4_
-  - [ ] 1.4 Decode through `serde_json::Value` when `arbitrary_precision` is on, with every float in the notation of an `f64` if that has the same digits
+  - [ ] 1.4 Decode through `serde_json::Value` when `arbitrary_precision` is on, with every number that is written as a float in the notation of an `f64` if that has the same digits. Leave integers as they are
     - _Requirements: 8.1, 8.2_
 
 - [ ] 2. Use it in every adapter
   - [ ] 2.1 Use `JsonText` in `Memory`, `aws/dynamodb.rs`, `gcp/bigtable.rs`, `gcp/firestore.rs` and `oracle/nosql.rs`. On DynamoDB, count the whole item with its index attributes
     - _Requirements: 6.1, 6.6, 11.1_
-  - [ ] 2.2 Check the value in `azure/cosmos.rs`. Decode it as a read does, with the entry that the service adds, and read a whole number beyond 2<sup>53</sup> as the float it was
+  - [ ] 2.2 Check the value in `azure/cosmos.rs`. Decode it as a read does, with the entry that the service adds and without the decimal point of whole floats, and read a whole number beyond 2<sup>53</sup> as the float it was. Return `Unstorable` when the SDK cannot encode the record
     - _Requirements: 6.1, 6.3, 6.4, 6.6, 8.1_
   - [ ] 2.3 Add the BSON form in `mongo.rs`: plain numbers in every build, and the decoding step from bytes, because the driver changes some names only there
     - _Requirements: 6.1, 6.4, 6.6, 8.1_
-  - [ ] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it in `examples/verify_managed.rs` with the default limits, and in `tests/contract.rs` with `Limits::TEXT`
+  - [ ] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it in `examples/verify_managed.rs` with the default limits, and in `tests/contract.rs` with `Limits::TEXT`. That test reads the field `handle` today, so it has to keep a handle of its own
     - _Requirements: 9.1, 9.2, 9.3_
 
 - [ ] 3. Test the values
   - [ ] 3.1 Write the table of difficult values and the test with 40,000 floats in `tests/values.rs`, with the expected outcome per database, and run them in memory
-    - Include a record that is too large, a skipped field, a key of 65 bytes, a repeated tag, two flattened maps, the floats 2<sup>60</sup>, 3.460447456121841e16 and 562949953421312.25 inside a `Value`, and a secret value that does not decode
+    - Include a record that is too large, a skipped field, a key of 65 bytes, a repeated tag, two flattened maps, a flattened map beside a tagged enum, a field `_attachments` beside `_ts`, a `u128` of 10<sup>20</sup>, the floats 2<sup>60</sup>, 3.460447456121841e16 and 562949953421312.25 inside a `Value`, and a secret value that does not decode
     - Replace every accepted record unchanged after the read
     - **Properties 1, 2, 6 and 8**
     - _Requirements: 5.3, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 7.2, 7.3, 7.4_
@@ -49,7 +49,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
   - [ ] 3.5 Test the key limit on local Oracle NoSQL with 64 and 65 bytes: with the default limits, with a higher limit and with `Limits::TEXT`. Read and delete a longer key with the default limits
     - _Requirements: 9.1, 9.2, 9.3_
 
-- [ ] 4. Update the documents for this part of the [table in the design](design.md#changes-to-the-documents): KL-01, KL-02, KL-06, the new KL-14, the acceptance table, a decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
+- [ ] 4. Update the documents for this part of the [table in the design](design.md#changes-to-the-documents): KL-01 (marshalling), KL-02, KL-05, KL-06 (`Unstorable`), the values in the ownership table, the new KL-14 with its row in the acceptance table, a decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
   - _Requirements: 6.8, 11.3, 11.4, 11.6_
 
 - [ ] 5. Checkpoint: review and open pull request 1
@@ -97,7 +97,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
   - [ ] 9.6 Check in CI that a crate with a mapped entity and no feature compiles without any cloud SDK in its dependency tree
     - _Requirements: 1.4_
 
-- [ ] 10. Update the documents for the mapping: KL-03, KL-04, KL-10, the new KL-15, "adding a backend", the decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
+- [ ] 10. Update the documents for the mapping: KL-01 (markers, `Mapped`, `Database`), KL-03, KL-04, KL-06 (`InvalidTable`, `ForeignSnapshot`), KL-10, the table names in the ownership table, the new KL-15 with its row in the acceptance table, "adding a backend", the decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
   - _Requirements: 2.5, 10.3, 11.6_
 
 - [ ] 11. Checkpoint: review and open pull request 2, with the same runs as task 5

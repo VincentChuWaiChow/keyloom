@@ -23,7 +23,7 @@ The second part fixes defects that exist today. On 25 December 2026, 148 difficu
 ### What changes for existing users
 
 - **Some writes that work today are refused.** Examples are integers beyond 2<sup>53</sup> − 1 on Cosmos DB, values nested 97 levels or deeper, and keys longer than 64 bytes on Oracle NoSQL unless the application sets another limit. The [design](design.md#newly-refused-values) lists all of them.
-- **A stored record with such a value can still be read and deleted.** It cannot be replaced until the value is changed.
+- **A stored record that can be read today can still be read and deleted.** If it holds a refused value, it cannot be replaced until that value is changed. A record that is already stuck stays stuck. It has to be repaired with the database's own SDK.
 - **Some code does not compile any more.** The design lists the [source-level breaks](design.md#source-level-breaks).
 - **A write costs more CPU time.** A record of 9.5 KB took about 140 µs to prepare instead of 12 µs.
 
@@ -56,6 +56,9 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 - **Adapter**: the code that runs repository operations on one service. It implements `Backend`.
 - **Marshaler**: the steps of an adapter that check, encode and decode an entity. In code, the trait `Marshaler` offers them for JSON text and BSON. The Cosmos DB adapter runs the same steps itself.
 - **Limits**: the values, record sizes and key lengths that one service can hold.
+- **Tagged enum**: a Rust enum that is stored with a field naming its variant, such as `"type": "card"`. An **untagged enum** is stored without that field, and a read tries one variant after the other.
+- **Flattened field**: a struct or map whose entries are stored directly in the object around it, through `#[serde(flatten)]`.
+- **`arbitrary_precision`**: a setting of the library `serde_json` that keeps the digits of a number as text. The Oracle SDK turns it on for the whole program.
 - **Local refusal**: an error that is returned before the write is sent. It is never `Conflict` or `Storage`.
 - **Host**: the application that uses Keyloom. It owns credentials, clients and configuration.
 
@@ -157,7 +160,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 
 #### Acceptance Criteria
 
-1. THE Marshaler of a service SHALL store and read the same values whichever other Keyloom features are enabled.
+1. THE Marshaler of a service SHALL store and read the same values whichever other Keyloom features are enabled, except where the [design](design.md#accepted-changes) names a kind of build.
 2. WHILE any crate in the build enables `serde_json/arbitrary_precision`, THE Marshaler SHALL read floats in tagged, untagged and flattened types as floats.
 3. THE test suite SHALL run the round-trip tests with each adapter alone and with all adapters together.
 
@@ -229,7 +232,7 @@ Based on the Laravel 13 documentation, read on 25 December 2026. That version do
 | `$table`, `#[Table]` | `TABLE` in the declaration, Requirement 1 |
 | `$connection`, `#[Connection]`, `config/database.php` | The declared service and `Database`, Requirements 1 to 3 |
 | Table prefix | `TableNames`, Requirement 4 |
-| `$primaryKey`, `$keyType`, `$incrementing` | `Entity::key`, as today. The key always has two text parts, a partition and an id. Their names in the database are fixed, `pk` and `id` on most services. Keyloom generates no keys. |
+| `$primaryKey`, `$keyType`, `$incrementing` | `Entity::key`, as today. The key always has two text parts, a partition and an id. Where they are stored is fixed: as `pk` and `id` on DynamoDB, Cosmos DB and Oracle NoSQL, and joined into one key on Firestore, Bigtable and MongoDB. Keyloom generates no keys. |
 | `$casts`, accessors, mutators | Serde attributes such as `with`, `default`, `rename` and `skip`, and Rust methods |
 | Enum casts | Serde |
 | Date formats | Serde. Use a type that writes RFC 3339 text in UTC. It has the same form on every database. |
