@@ -6,6 +6,7 @@ use keyloom::{
 };
 use model::{Index, Layout, Match, sample};
 
+mod gcp;
 mod support;
 use support::contract;
 

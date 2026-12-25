@@ -16,7 +16,9 @@ Bind published ports to IPv4 loopback only. Use disposable data. Check service r
 
 On 25 December 2026 each service passed its contract tests on its own, and all four passed together with 13 tests, none ignored and four healthy services. See the [run](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51814294741) and the [verification record](../VERIFICATION.md#docker-acceptance-run). The `Docker acceptance` workflow repeats this on pull requests that change the code, tests, images or helper.
 
-A second Compose file adds [Floci](https://floci.io) emulators for AWS, Azure and OCI. They are opt-in and do not replace the vendor images, because an independent reimplementation is weaker evidence than the vendor's own local build.
+[ADR-0003](Keyloom-ADR-0003.md) later added Firestore and Bigtable, which brings the stack to six services.
+
+A second Compose file adds [Floci](https://floci.io) emulators for AWS, Azure, Google Cloud and OCI. They are opt-in and do not replace the vendor images, because an independent reimplementation is weaker evidence than the vendor's own local build.
 
 ## Alternatives and consequences
 

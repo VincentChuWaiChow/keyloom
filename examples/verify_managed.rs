@@ -85,6 +85,46 @@ async fn check(provider: &str) -> Check<()> {
                 .await?;
             run(keyloom::azure::cosmos::Cosmos(container)).await
         }
+        "gcp-firestore" => {
+            use gcloud_sdk::{GoogleApi, google::firestore::v1::firestore_client::FirestoreClient};
+            required("GOOGLE_APPLICATION_CREDENTIALS")?;
+            let database = format!(
+                "projects/{}/databases/{}",
+                required("EP_GCP_PROJECT")?,
+                required("EP_DATABASE")?
+            );
+            let client = GoogleApi::from_function(
+                FirestoreClient::new,
+                "https://firestore.googleapis.com",
+                Some(database.clone()),
+            )
+            .await?;
+            run(keyloom::gcp::firestore::Firestore::new(
+                client, database, target,
+            ))
+            .await
+        }
+        "gcp-bigtable" => {
+            // The client connects to an emulator when this is set.
+            if env::var_os("BIGTABLE_EMULATOR_HOST").is_some() {
+                return Err("Unset BIGTABLE_EMULATOR_HOST".into());
+            }
+            required("GOOGLE_APPLICATION_CREDENTIALS")?;
+            let connection = bigtable_rs::bigtable::BigTableConnection::managed(
+                &required("EP_GCP_PROJECT")?,
+                &required("EP_GCP_INSTANCE")?,
+            )
+            .timeout(Duration::from_secs(30))
+            .build()
+            .await?;
+            run(keyloom::gcp::bigtable::Bigtable::new(
+                connection.client(),
+                &target,
+                required("EP_GCP_FAMILY")?,
+                required("EP_GCP_APP_PROFILE")?,
+            ))
+            .await
+        }
         "oci" => {
             let handle = oracle_nosql_rust_sdk::HandleBuilder::new()
                 .cloud_region(&required("EP_OCI_REGION")?)?
@@ -118,7 +158,7 @@ async fn check(provider: &str) -> Check<()> {
                 .collection(&target);
             run(keyloom::mongo::Mongo(collection)).await
         }
-        _ => Err("Expected aws, azure, oci or tencent".into()),
+        _ => Err("Expected aws, azure, gcp-firestore, gcp-bigtable, oci or tencent".into()),
     }
 }
 #[tokio::main]

@@ -1,0 +1,148 @@
+//! Firestore in Native mode. Use one collection per entity type and exempt it from indexing.
+use crate::{Backend, Entity, Error, Key, Result, nonce};
+use gcloud_sdk::{
+    GoogleApi, GoogleAuthMiddleware,
+    google::firestore::v1::{
+        BatchGetDocumentsRequest, CommitRequest, Document, Precondition, Value, Write,
+        batch_get_documents_response::Result as Lookup, firestore_client::FirestoreClient,
+        precondition::ConditionType, value::ValueType, write::Operation,
+    },
+    prost_types::Timestamp,
+    tonic::{Code, Status},
+};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+/// Enterprise edition stores documents of up to 16 MiB. The client's default of 4 MB would accept
+/// writes it cannot read back.
+const MAX_RESPONSE: usize = 32 << 20;
+
+/// This client sends each request once. A client that resends a commit on its own can report a
+/// create that succeeded as a conflict.
+pub type Client = GoogleApi<FirestoreClient<GoogleAuthMiddleware>>;
+
+pub struct Firestore {
+    client: Client,
+    database: String,
+    collection: String,
+}
+
+/// The hash spreads sequential keys over the key range. It also rules out the names Firestore
+/// reserves, such as `__a#b__`. The key stays readable, and `#` cannot occur inside it.
+fn document_id(k: &Key) -> String {
+    let key = format!("{}#{}", k.partition(), k.id());
+    let h = Sha256::digest(key.as_bytes());
+    format!("{:02x}{:02x}{:02x}{:02x}#{key}", h[0], h[1], h[2], h[3])
+}
+fn text(s: String) -> Value {
+    Value {
+        value_type: Some(ValueType::StringValue(s)),
+    }
+}
+
+impl Firestore {
+    /// `database` is the full name, `projects/{project}/databases/{database}`.
+    pub fn new(client: Client, database: impl Into<String>, collection: impl Into<String>) -> Self {
+        Self {
+            client,
+            database: database.into(),
+            collection: collection.into(),
+        }
+    }
+    fn name(&self, k: &Key) -> String {
+        let (database, collection) = (&self.database, &self.collection);
+        format!("{database}/documents/{collection}/{}", document_id(k))
+    }
+    async fn commit(
+        &self,
+        operation: Operation,
+        condition: ConditionType,
+    ) -> std::result::Result<(), Status> {
+        let request = CommitRequest {
+            database: self.database.clone(),
+            writes: vec![Write {
+                current_document: Some(Precondition {
+                    condition_type: Some(condition),
+                }),
+                operation: Some(operation),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        self.client.get().commit(request).await.map(|_| ())
+    }
+}
+/// The token is stale or the document is gone.
+fn failure(s: Status) -> Error {
+    match s.code() {
+        Code::FailedPrecondition | Code::NotFound => Error::Conflict,
+        _ => Error::storage(s),
+    }
+}
+
+impl<T: Entity> Backend<T> for Firestore {
+    type Version = Timestamp;
+    async fn read(&self, k: &Key) -> Result<Option<(T, Timestamp)>> {
+        // GetDocument answers NOT_FOUND for a missing document and a missing database alike.
+        // This call reports a missing document as a result.
+        let mut results = self
+            .client
+            .get()
+            .max_decoding_message_size(MAX_RESPONSE)
+            .batch_get_documents(BatchGetDocumentsRequest {
+                database: self.database.clone(),
+                documents: vec![self.name(k)],
+                ..Default::default()
+            })
+            .await
+            .map_err(Error::storage)?
+            .into_inner();
+        while let Some(r) = results.message().await.map_err(Error::storage)? {
+            let mut document = match r.result {
+                Some(Lookup::Found(d)) => d,
+                Some(Lookup::Missing(_)) => return Ok(None),
+                None => continue,
+            };
+            let body = document.fields.remove("payload").and_then(|v| v.value_type);
+            let Some(ValueType::StringValue(body)) = body else {
+                return Err(Error::Corrupt);
+            };
+            let v = document.update_time.ok_or(Error::Corrupt)?;
+            return Ok(Some((serde_json::from_str(&body)?, v)));
+        }
+        Err(Error::Corrupt)
+    }
+    async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<()> {
+        let document = Operation::Update(Document {
+            name: self.name(k),
+            fields: HashMap::from([
+                ("payload".into(), text(serde_json::to_string(t)?)),
+                // update_time stays the same when a write changes nothing, which would leave the
+                // old token valid. A new rev makes every write a change.
+                ("rev".into(), text(nonce())),
+            ]),
+            ..Default::default()
+        });
+        match expected {
+            None => self
+                .commit(document, ConditionType::Exists(false))
+                .await
+                .map_err(|s| match s.code() {
+                    Code::AlreadyExists => Error::Conflict,
+                    _ => Error::storage(s),
+                }),
+            Some(v) => self
+                .commit(document, ConditionType::UpdateTime(*v))
+                .await
+                .map_err(failure),
+        }
+    }
+    async fn remove(&self, k: &Key, v: &Timestamp) -> Result<()> {
+        self.commit(
+            Operation::Delete(self.name(k)),
+            ConditionType::UpdateTime(*v),
+        )
+        .await
+        .map_err(failure)
+    }
+}

@@ -87,6 +87,8 @@ Use the versions above or document replacements. Start disposable services on lo
 | DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws::` |
 | MongoDB | Standalone on 27018 | `mongo_contract` |
 | Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos_local_contract` |
+| Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `gcp::firestore` |
+| Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `gcp::bigtable` |
 | Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle_local_contract` |
 
 ```sh
@@ -107,6 +109,8 @@ Each command requires `EP_TEST_RESOURCE` and a matching `EP_CONFIRM` value. The 
 |---|---|---|
 | `aws` | Dedicated DynamoDB table with pk and id as string keys | AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN from a temporary session |
 | `azure` | Container partitioned on /pk in an isolated public Azure test account | EP_AZURE_ACCOUNT, EP_AZURE_KEY, EP_AZURE_REGION, EP_DATABASE. Key authentication must be available. Do not enable it on an existing restricted account for this test. |
+| `gcp-firestore` | Firestore collection in a Native mode database | GOOGLE_APPLICATION_CREDENTIALS, EP_GCP_PROJECT and EP_DATABASE, for example `(default)` |
+| `gcp-bigtable` | Bigtable table with one column family | GOOGLE_APPLICATION_CREDENTIALS, EP_GCP_PROJECT, EP_GCP_INSTANCE, EP_GCP_FAMILY and EP_GCP_APP_PROFILE. The profile needs single-cluster routing and single-row transactions. The runner stops if BIGTABLE_EMULATOR_HOST is set. |
 | `oci` | Oracle NoSQL table with shard key pk and second primary-key field id | EP_OCI_REGION, EP_OCI_CONFIG as an absolute mounted path, EP_OCI_PROFILE, EP_OCI_COMPARTMENT |
 | `tencent` | TencentDB collection using _id for identity | EP_DATABASE and EP_MONGO_URI with verified TLS, appropriate CA and driver options for that cluster. The runner requests majority acknowledgement. The URI must be independently confirmed as TencentDB. |
 

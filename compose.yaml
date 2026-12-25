@@ -7,6 +7,12 @@ x-health: &health
   start_period: 25s
   retries: 12
 
+# Both Google emulators come from one image. They run directly because the gcloud wrapper needs
+# more memory and ignores a stop request until Docker kills it.
+x-google: &google
+  image: gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.2-emulators@sha256:a3c59aaecf004bc3f1d17fa32e2603480b443357886350aed6a7089ee9a6f836
+  user: cloudsdk
+
 services:
   dynamodb:
     image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
@@ -51,3 +57,39 @@ services:
     healthcheck:
       <<: *health
       test: ["CMD", "mongosh", "--quiet", "--host", "127.0.0.1", "--eval", "quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)"]
+
+  firestore:
+    <<: *google
+    command:
+      - java
+      - -Xmx512m
+      - -cp
+      - /google-cloud-sdk/platform/cloud-firestore-emulator/cloud-firestore-emulator.jar
+      - com.google.cloud.datastore.emulator.firestore.CloudFirestore
+      - start
+      - --host=0.0.0.0
+      - --port=8080
+    ports: ["127.0.0.1:18082:8080"]
+    healthcheck:
+      <<: *health
+      # Listing an empty collection must be answered by the Firestore API.
+      test: ["CMD", "curl", "-fsS", "--max-time", "5", "-o", "/dev/null", "http://127.0.0.1:8080/v1/projects/keyloom-local/databases/(default)/documents/health"]
+
+  bigtable:
+    <<: *google
+    command: ["/google-cloud-sdk/platform/bigtable-emulator/cbtemulator", "-host=0.0.0.0", "-port=8086"]
+    ports: ["127.0.0.1:18086:8086"]
+    healthcheck:
+      <<: *health
+      # This emulator only speaks gRPC. The bytes are a ListTables request for the instance
+      # projects/p/instances/keyloom-local, which must be answered with status 0.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          printf '\0\0\0\0\x24\x0a\x22projects/p/instances/keyloom-local' |
+          curl -sS --max-time 5 --http2-prior-knowledge -D - -o /dev/null
+          -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @-
+          http://127.0.0.1:8086/google.bigtable.admin.v2.BigtableTableAdmin/ListTables |
+          grep -q '^grpc-status: 0'

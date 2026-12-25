@@ -6,6 +6,7 @@ use std::{collections::HashMap, future::Future, marker::PhantomData, sync::Mutex
 
 pub mod aws;
 pub mod azure;
+pub mod gcp;
 pub mod keys;
 #[cfg(feature = "mongo")]
 pub mod mongo;

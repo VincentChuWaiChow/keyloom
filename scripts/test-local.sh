@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname -- "$0")/.."
 
 usage() {
-    echo "Usage: bash scripts/test-local.sh [all|dynamodb|cosmos|oracle|mongo|floci]"
+    echo "Usage: bash scripts/test-local.sh [all|dynamodb|cosmos|firestore|bigtable|oracle|mongo|floci]"
 }
 if (( $# > 1 )); then usage >&2; exit 2; fi
 choice=${1:-all}
@@ -13,10 +13,10 @@ compose_file=compose.yaml
 # Set on every path so an inherited value cannot redirect a run.
 export KEYLOOM_TEST_TARGET=vendor
 case "$choice" in
-    all) features=dynamodb,cosmos-emulator,oracle,mongo ;;
-    cosmos) features=cosmos-emulator; services=(cosmos) ;;
-    dynamodb|oracle|mongo) features="$choice"; services=("$choice") ;;
-    floci) features=dynamodb,cosmos-emulator,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci ;;
+    all) features=dynamodb,cosmos-emulator,firestore,bigtable-emulator,oracle,mongo ;;
+    cosmos|bigtable) features="$choice-emulator"; services=("$choice") ;;
+    dynamodb|firestore|oracle|mongo) features="$choice"; services=("$choice") ;;
+    floci) features=dynamodb,cosmos-emulator,firestore,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
