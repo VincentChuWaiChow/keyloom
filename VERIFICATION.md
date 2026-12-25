@@ -28,6 +28,23 @@ The new [Compose definition](compose.yaml) starts only local services. See [loca
 
 See [the recorded checks](evidence/compose-checks.json) and [host test results](evidence/host-development.txt). For a full Docker acceptance run on a clean local engine execute `bash scripts/test-local.sh`, confirm 13 passing tests with zero ignored and check `docker compose ps` for four healthy services.
 
+## Continuous integration
+
+25 December 2026 · Rust 1.100.1 · GitHub-hosted Ubuntu 24.04 · [Run 51813967624](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51813967624) on commit `44d2081`
+
+The [CI workflow](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All seven jobs passed in its first run, recorded here.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all --check` | Passed. |
+| `cargo test --locked` | 7 passed. |
+| `cargo test --locked --all-features` | 8 passed. The five integration tests that need local databases were ignored. |
+| `cargo clippy --locked --all-targets --all-features -- -D warnings` | Passed. |
+| The same Clippy command with only `dynamodb`, `cosmos`, `oracle` or `mongo` enabled | Passed for each of the four. |
+| Tournament example | Output identical to `routing-results.txt`. |
+
+CI starts no database and contacts no managed service. The integration results in the other sections come from separate runs.
+
 ## How to interpret the evidence
 
 The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The new root checksum manifest covers this bundle. The source modules under `src/` match the input byte for byte. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.

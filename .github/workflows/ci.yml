@@ -8,15 +8,16 @@ on:
 permissions:
   contents: read
 
-# A new push to a PR replaces its previous run. Every commit on main gets a full run.
+# A new push to a PR replaces its previous run. Every push to main gets a full run.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
-  # The version README.md and VERIFICATION.md record. Pinned so that a new stable
-  # release cannot add Clippy lints that fail unrelated changes. Update them together.
+  # The version README.md records as tested. Pinned so that a new stable release
+  # cannot add Clippy lints that fail unrelated changes. Raise both together.
+  # VERIFICATION.md records past runs, so change it only after a new run.
   RUSTUP_TOOLCHAIN: 1.100.1
 
 # Naming bash turns on pipefail, which the example comparison relies on.
@@ -24,8 +25,8 @@ defaults:
   run:
     shell: bash
 
-# The ubuntu-24.04 image provides the C compiler, CMake, pkg-config and OpenSSL
-# headers that the all-features build needs.
+# The ubuntu-24.04 image already includes the system packages that README.md lists
+# for all features.
 jobs:
   default:
     name: Format, default tests, example
