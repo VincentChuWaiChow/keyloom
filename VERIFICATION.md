@@ -57,9 +57,9 @@ See [the recorded checks](evidence/compose-checks.json) and [host test results](
 
 ## Continuous integration
 
-25 December 2026 · Rust 1.100.1 · GitHub-hosted Ubuntu 24.04 · [Run 51813967624](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51813967624) on commit `44d2081`
+25 December 2026 · Rust 1.100.1 · GitHub-hosted Ubuntu 24.04 · [Run 51818028006](https://github.com/VincentChuWaiChow/keyloom/actions/runs/51818028006) on commit `d8954d9`
 
-The [CI workflow](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All seven jobs passed in its first run, recorded here.
+The [CI workflow](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All nine jobs passed in the run recorded here.
 
 | Check | Result |
 |---|---|
@@ -67,7 +67,8 @@ The [CI workflow](.github/workflows/ci.yml) runs on every pull request and every
 | `cargo test --locked` | 7 passed. |
 | `cargo test --locked --all-features` | 8 passed. The five integration tests that need local databases were ignored. |
 | `cargo clippy --locked --all-targets --all-features -- -D warnings` | Passed. |
-| The same Clippy command with only `dynamodb`, `cosmos`, `oracle` or `mongo` enabled | Passed for each of the four. |
+| The same Clippy command with default features | Passed. |
+| The same Clippy command with only `dynamodb`, `cosmos`, `oracle`, `mongo`, `emulator` or `managed` enabled | Passed for each of the six. |
 | Tournament example | Output identical to `routing-results.txt`. |
 
 CI starts no database and contacts no managed service. The integration results in the other sections come from separate runs.
