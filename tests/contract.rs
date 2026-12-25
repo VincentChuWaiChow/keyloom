@@ -8,7 +8,7 @@ use model::{Index, Layout, Match, sample};
 
 mod gcp;
 mod support;
-use support::contract;
+use support::local_contract;
 
 /// Both targets are fixed loopback addresses, so no setting can reach a cloud account.
 #[allow(dead_code)] // Unused when no enabled adapter has a Floci target.
@@ -26,7 +26,7 @@ fn use_floci() -> bool {
 
 #[tokio::test]
 async fn memory_contract() -> Result<()> {
-    contract(&Repository::new(Memory::default())).await
+    local_contract(&Repository::new(Memory::default())).await
 }
 
 #[test]
@@ -135,7 +135,7 @@ async fn mongo_contract() -> Result<()> {
         .database("keyloom_test")
         .collection(&format!("test_{}", uuid::Uuid::new_v4().simple()));
     let repo = Repository::new(keyloom::mongo::Mongo(collection.clone()));
-    let outcome = contract(&repo).await;
+    let outcome = local_contract(&repo).await;
     collection.drop().await.map_err(Error::storage)?;
     outcome
 }
@@ -225,7 +225,7 @@ mod aws {
         create.send().await.map_err(Error::storage)?;
         let db = Dynamo::new(client.clone(), &table).with_projection(move |m| index.project(m));
         let repo = Repository::new(db);
-        contract(&repo).await?;
+        local_contract(&repo).await?;
         let mut expected = BTreeSet::new();
         for i in 0..21 {
             let mut m = sample();
@@ -351,7 +351,7 @@ async fn oracle_local_contract() -> Result<()> {
         handle,
         table: table.clone(),
     });
-    let result = contract(&repo).await;
+    let result = local_contract(&repo).await;
     let handle = &repo.backend().handle;
     TableRequest::new(&table)
         .statement(&format!("DROP TABLE {table}"))
@@ -398,7 +398,7 @@ async fn cosmos_local_contract() -> Result<()> {
             .container_client("matches", None)
             .await
             .map_err(Error::storage)?;
-        contract(&Repository::new(keyloom::azure::cosmos::Cosmos(container))).await
+        local_contract(&Repository::new(keyloom::azure::cosmos::Cosmos(container))).await
     }
     .await;
     db.delete(None).await.map_err(Error::storage)?;

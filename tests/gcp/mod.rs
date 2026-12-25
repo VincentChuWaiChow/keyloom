@@ -164,8 +164,9 @@ async fn lost_answers_are_storage_errors<B: Backend<Match>>(
     Ok(())
 }
 
-/// A gRPC server for answers that the emulators never give. It sends the same one to every call.
-async fn serve(messages: Vec<impl Message>, status: &'static str) -> String {
+/// A gRPC server for answers that the emulators never give. Each call gets the next status, and the
+/// last one repeats. Status 0 comes with the messages.
+async fn serve(messages: Vec<impl Message>, statuses: &'static [&'static str]) -> String {
     let frames = messages.iter().map(|m| {
         let mut frame = vec![0];
         frame.extend((m.encoded_len() as u32).to_be_bytes());
@@ -178,12 +179,15 @@ async fn serve(messages: Vec<impl Message>, status: &'static str) -> String {
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut connection = h2::server::handshake(socket).await.unwrap();
+        let mut statuses = statuses.iter().copied();
+        let mut status = "";
         while let Some(Ok((_, mut respond))) = connection.accept().await {
+            status = statuses.next().unwrap_or(status);
             let head = http::Response::builder().header("content-type", "application/grpc");
             let mut body = respond
                 .send_response(head.body(()).unwrap(), false)
                 .unwrap();
-            for frame in &frames {
+            for frame in frames.iter().filter(|_| status == "0") {
                 body.send_data(frame.clone().into(), false).unwrap();
             }
             let mut trailers = http::HeaderMap::new();
@@ -199,13 +203,13 @@ mod firestore {
     use super::*;
     use gcloud_sdk::{
         google::firestore::v1::{
-            BatchGetDocumentsResponse, Document, Value,
+            BatchGetDocumentsResponse, CommitResponse, Document, Value, WriteResult,
             batch_get_documents_response::Result::Found, firestore_client::FirestoreClient,
             value::ValueType::StringValue,
         },
         prost_types::Timestamp,
     };
-    use keyloom::gcp::firestore::Firestore;
+    use keyloom::{Snapshot, gcp::firestore::Firestore};
 
     fn emulator() -> &'static str {
         local_endpoint("127.0.0.1:18082", "127.0.0.1:4588")
@@ -225,7 +229,7 @@ mod firestore {
     #[tokio::test]
     #[ignore = "requires the Firestore emulator at 127.0.0.1:18082"]
     async fn firestore_contract() -> Result<()> {
-        contract(&repository(emulator(), &unique()).await).await?;
+        local_contract(&repository(emulator(), &unique()).await).await?;
         accepts_every_key(&repository(emulator(), &unique()).await).await?;
         // Google's emulator enforces the 1 MiB limit of Standard edition.
         if use_floci() {
@@ -245,9 +249,12 @@ mod firestore {
         }
         Ok(())
     }
-    /// An unavailable encryption key or a missing database gives the same codes as a stale token.
-    #[tokio::test]
-    async fn firestore_failure_is_not_a_conflict() -> Result<()> {
+    /// A repository on `serve`.
+    async fn answering(messages: Vec<impl Message>, statuses: &'static [&'static str]) -> Repo {
+        repository(&serve(messages, statuses).await, "any").await
+    }
+    type Repo = Repository<Match, Firestore>;
+    async fn stored_row() -> Result<Snapshot<Match, Timestamp>> {
         let game = sample();
         let payload = Value {
             value_type: Some(StringValue(serde_json::to_string(&game)?)),
@@ -260,17 +267,66 @@ mod firestore {
             })),
             ..Default::default()
         };
-        let working = repository(&serve(vec![found], "0").await, "any").await;
-        let row = working.get(&game.key()?).await?.unwrap();
+        let row = answering(vec![found], &["0"])
+            .await
+            .get(&game.key()?)
+            .await?;
+        Ok(row.unwrap())
+    }
+    /// An unavailable encryption key or a missing database gives the same codes as a stale token.
+    #[tokio::test]
+    async fn firestore_failure_is_not_a_conflict() -> Result<()> {
+        let row = stored_row().await?;
         // FAILED_PRECONDITION and NOT_FOUND.
-        for status in ["9", "5"] {
-            let address = serve(Vec::<Document>::new(), status).await;
-            let broken = repository::<Match>(&address, "any").await;
+        for status in [&["9"], &["5"]] {
+            let broken = answering(Vec::<Document>::new(), status).await;
             for outcome in [broken.replace(&row).await, broken.delete(&row).await] {
                 assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
             }
         }
         Ok(())
+    }
+    /// ABORTED ends a commit that lost to other writers. It was not stored, so the adapter sends it
+    /// again, at most five times in total.
+    #[tokio::test]
+    async fn firestore_resends_an_aborted_commit() -> Result<()> {
+        let row = stored_row().await?;
+        let stored = || CommitResponse {
+            write_results: vec![WriteResult {
+                update_time: Some(Timestamp::default()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let repo = answering(vec![stored()], &["10", "10", "10", "10", "0"]).await;
+        repo.create(&row.value).await?;
+        let repo = answering(vec![stored()], &["10", "6"]).await;
+        let taken = repo.create(&row.value).await;
+        assert!(matches!(taken, Err(Error::Conflict)), "{taken:?}");
+        for operation in 0..3 {
+            let repo = answering(vec![stored()], &["10", "10", "10", "10", "10", "0"]).await;
+            let outcome = match operation {
+                0 => repo.create(&row.value).await,
+                1 => repo.replace(&row).await,
+                _ => repo.delete(&row).await,
+            };
+            assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
+        }
+        Ok(())
+    }
+    /// The commit time is not the version of the document, so it must not take its place.
+    #[tokio::test]
+    async fn firestore_write_without_a_version_is_a_storage_error() -> Result<()> {
+        let row = stored_row().await?;
+        let answer = CommitResponse {
+            write_results: vec![WriteResult::default()],
+            commit_time: Some(Timestamp::default()),
+        };
+        let repo = answering(vec![answer], &["0"]).await;
+        for outcome in [repo.create(&row.value).await, repo.replace(&row).await] {
+            assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
+        }
+        repo.delete(&row).await
     }
 }
 
@@ -344,7 +400,7 @@ mod bigtable {
     #[ignore = "requires the Bigtable emulator at 127.0.0.1:18086"]
     async fn bigtable_contract() -> Result<()> {
         with_table(async |table| {
-            contract(&repository(EMULATOR, table, FAMILY)).await?;
+            local_contract(&repository(EMULATOR, table, FAMILY)).await?;
             accepts_every_key(&repository(EMULATOR, table, FAMILY)).await?;
             reads_back_a_large_record(&repository(EMULATOR, table, FAMILY)).await?;
             leaves_other_families_alone(table).await
@@ -420,7 +476,7 @@ mod bigtable {
             chunks: vec![chunk],
             ..Default::default()
         });
-        let address = serve(messages.into(), "0").await;
+        let address = serve(messages.into(), &["0"]).await;
         let repo = repository::<Match>(&address, "any", FAMILY);
         assert_eq!(repo.get(&game.key()?).await?.unwrap().value, game);
         Ok(())

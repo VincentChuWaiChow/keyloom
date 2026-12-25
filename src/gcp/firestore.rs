@@ -57,7 +57,7 @@ impl Firestore {
         &self,
         operation: Operation,
         condition: ConditionType,
-    ) -> std::result::Result<(), Status> {
+    ) -> std::result::Result<Option<Timestamp>, Status> {
         let request = CommitRequest {
             database: self.database.clone(),
             writes: vec![Write {
@@ -69,12 +69,28 @@ impl Firestore {
             }],
             ..Default::default()
         };
-        self.client.get().commit(request).await.map(|_| ())
+        // ABORTED means that the commit lost to other writers and was not stored. The next attempt
+        // usually finds their write and gets a definite answer. Never do this for another code.
+        const ATTEMPTS: u32 = 5;
+        let mut attempts = 1;
+        let response = loop {
+            match self.client.get().commit(request.clone()).await {
+                Err(s) if s.code() == Code::Aborted && attempts < ATTEMPTS => attempts += 1,
+                answer => break answer?.into_inner(),
+            }
+        };
+        Ok(response.write_results.first().and_then(|w| w.update_time))
     }
     /// Commits only if the document still has the version `v`.
-    async fn commit_at(&self, k: &Key, operation: Operation, v: &Timestamp) -> Result<()> {
-        let Err(s) = self.commit(operation, ConditionType::UpdateTime(*v)).await else {
-            return Ok(());
+    async fn commit_at(
+        &self,
+        k: &Key,
+        operation: Operation,
+        v: &Timestamp,
+    ) -> Result<Option<Timestamp>> {
+        let s = match self.commit(operation, ConditionType::UpdateTime(*v)).await {
+            Ok(t) => return Ok(t),
+            Err(s) => s,
         };
         match s.code() {
             // A missing database or an unavailable encryption key gives the same codes as a stale
@@ -124,7 +140,7 @@ impl<T: Entity> Backend<T> for Firestore {
         let v = document.update_time.ok_or(Error::Corrupt)?;
         Ok(Some((serde_json::from_str(&body)?, v)))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<Timestamp> {
         let document = Operation::Update(Document {
             name: self.name(k),
             fields: HashMap::from([
@@ -135,19 +151,22 @@ impl<T: Entity> Backend<T> for Firestore {
             ]),
             ..Default::default()
         });
-        match expected {
+        let t = match expected {
             None => self
                 .commit(document, ConditionType::Exists(false))
                 .await
                 .map_err(|s| match s.code() {
                     Code::AlreadyExists => Error::Conflict,
                     _ => Error::storage(s),
-                }),
-            Some(v) => self.commit_at(k, document, v).await,
-        }
+                })?,
+            Some(v) => self.commit_at(k, document, v).await?,
+        };
+        t.ok_or_else(|| Error::storage(std::io::Error::other("stored, no version in the response")))
     }
     async fn remove(&self, k: &Key, v: &Timestamp) -> Result<()> {
-        self.commit_at(k, Operation::Delete(self.name(k)), v).await
+        self.commit_at(k, Operation::Delete(self.name(k)), v)
+            .await?;
+        Ok(())
     }
 }
 
