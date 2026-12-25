@@ -18,12 +18,28 @@ struct Row<T> {
 fn guard(v: &Etag) -> ItemWriteOptions {
     ItemWriteOptions::default().with_precondition(Precondition::IfMatch(v.clone()))
 }
+/// The driver repeats a write after a lost response, a timeout or a server error. If the earlier
+/// attempt committed, the repeat is rejected because of the caller's own write.
+///
+/// Driver 1.0.0 forgets the earlier attempts when a partition split, merge or migration (410 with
+/// sub-status 1002, 1007 or 1008) interrupts the repeats. That case still ends in `Conflict`.
+fn earlier_attempts_were_refused(err: &CosmosError) -> bool {
+    err.diagnostics().is_some_and(|d| {
+        d.requests().iter().rev().skip(1).all(|attempt| {
+            let status = attempt.status();
+            attempt.request_sent().definitely_not_sent()
+                || (status.status_code().is_client_error() && !status.is_timeout())
+        })
+    })
+}
 fn failure(err: CosmosError) -> Error {
-    match err.status().status_code() {
-        StatusCode::Conflict | StatusCode::PreconditionFailed | StatusCode::NotFound => {
-            Error::Conflict
-        }
-        _ => Error::storage(err),
+    let status = err.status();
+    // `is_not_found` excludes sub-statuses such as 1003, which report a missing container.
+    let rejected = status.is_conflict() || status.is_precondition_failed() || status.is_not_found();
+    if rejected && earlier_attempts_were_refused(&err) {
+        Error::Conflict
+    } else {
+        Error::storage(err)
     }
 }
 

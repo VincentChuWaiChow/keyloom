@@ -94,6 +94,25 @@ The [CI workflow](.github/workflows/ci.yml) runs on every pull request and every
 
 CI starts no database and contacts no managed service. The integration results in the other sections come from separate runs.
 
+## Failure semantics
+
+25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB Local 3.3.2 and the Cosmos vNext emulator from [compose.yaml](compose.yaml)
+
+`tests/failures/` covers KL-06 for DynamoDB and Cosmos DB. 14 tests need no database and 3 ignored tests need the local engines. All 17 passed. With the adapters from before this change, 7 of them fail.
+
+| Finding on the previous adapters | Seen on | Result now |
+|---|---|---|
+| DynamoDB: a committed create, replace or delete whose response was lost came back as `Conflict`, because the SDK resent it | DynamoDB Local | `Storage` |
+| Cosmos DB: the same | vNext emulator | `Storage` |
+| Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
+
+The tests make no request outside loopback. They also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+
+```sh
+cargo test --locked --all-features --test failures
+cargo test --locked --all-features --test failures -- --include-ignored
+```
+
 ## How to interpret the evidence
 
 The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. On 18 December the source modules under `src/` matched the input byte for byte. They have moved and changed since. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.

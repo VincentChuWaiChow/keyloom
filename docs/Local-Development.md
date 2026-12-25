@@ -49,7 +49,7 @@ docker compose up --detach --wait --wait-timeout 240
 cargo test --locked --features dynamodb,cosmos-emulator,firestore,bigtable-emulator,oracle,mongo --test contract -- --include-ignored
 ```
 
-Regular `cargo test` skips the service tests. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode, a direct MongoDB connection and anonymous credentials for the Google emulators.
+Replace `contract` with `failures` to repeat the lost-response tests against the same services. Regular `cargo test` skips the service tests. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode, a direct MongoDB connection and anonymous credentials for the Google emulators.
 
 ## Inspect, stop and reset
 
@@ -68,7 +68,7 @@ Use `docker compose down` to remove the containers and project network. Use `doc
 |---|---|
 | Address in use | Free the loopback port before starting. Changes to a mapping also require matching changes in the Rust tests. |
 | DynamoDB returns HTTP 400 at the root | An unsigned GET is expected to return `MissingAuthenticationToken`. The health check verifies that response. Use the SDK for signed requests. |
-| Cosmos is still starting | Inspect `docker compose logs --tail 80 cosmos`. The health check polls the internal ready endpoint. Keep HTTP and disable binary encoding for this emulator. The Azure SDK can attempt automatic VM metadata discovery on startup. It sends one request to the link-local address 169.254.169.254 and falls back to a generated ID when nothing answers. Use a development environment that permits the SDK or select other adapters. |
+| Cosmos is still starting | Inspect `docker compose logs --tail 80 cosmos`. The health check polls the internal ready endpoint. Keep HTTP and disable binary encoding for this emulator. On startup the Azure SDK looks for VM metadata at the link-local address 169.254.169.254. `.cargo/config.toml` turns that request off for Cargo commands run inside this repository. Set `COSMOS_DISABLE_IMDS=1` for a test binary started another way. |
 | Firestore or Bigtable is unhealthy | Inspect the service log. Both run from one Google image of about 450 MB, so the first start waits for that download. The Bigtable emulator only answers gRPC, so a browser or a plain `curl` shows nothing useful. |
 | Oracle is unhealthy | Verify free disk space in Docker's Linux VM and inspect its logs. Readiness requires a listening proxy and a successful KVLite ping. The Rust client connects only to the proxy. |
 | MongoDB exits immediately | Inspect the container log for CPU or storage errors. MongoDB is a standalone instance. TencentDB routing, failover and authentication require separate tests. |

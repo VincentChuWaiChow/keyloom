@@ -70,7 +70,7 @@ async fn update() -> Result<()> {
 }
 ```
 
-An entity owns its immutable identity. A snapshot carries the original key and opaque concurrency token. Every create requires absence. Replace and delete require a current snapshot. A successful mutation consumes the validity of that token. Read again before another change. A rejected condition returns `Error::Conflict`. Decide whether to reapply the business change to a fresh value. A transport failure can leave the outcome unknown. Reconcile by stable operation ID before replaying a business action.
+An entity owns its immutable identity. A snapshot carries the original key and opaque concurrency token. Every create requires absence. Replace and delete require a current snapshot. A successful mutation consumes the validity of that token. Read again before another change. A rejected condition returns `Error::Conflict`, or `Error::Storage` when an earlier attempt of the same call may have committed. After a conflict, decide whether to reapply the business change to a fresh value. A transport failure can leave the outcome unknown. Reconcile by stable operation ID before replaying a business action.
 
 The sample assumes globally unique match IDs within a collection. Key components are case-sensitive ASCII letters, digits, dash, underscore or dot, 1–128 bytes. Keep display names in the payload. Use a tenant-aware identity and enforce authorization in the service when IDs are tenant-local. Never route an entity using mutable region, round or bracket fields.
 
