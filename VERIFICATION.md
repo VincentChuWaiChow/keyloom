@@ -30,7 +30,7 @@ The table below records the 18 December host run, without Docker.
 
 Eight of the 13 tests need no database, and five are integration tests. A run without the `dynamodb` feature has seven of the former. The [recorded results](evidence/docker-acceptance.json) name every test and image digest. The [test output](evidence/docker-acceptance/) is kept in the repository because GitHub deletes job logs after a retention period.
 
-As a control, the same test binary was run on a development machine with the four containers stopped. All five integration tests failed and the eight in-process tests passed, so the integration tests cannot pass without their databases.
+As a control, the same 13 tests were built and run on a development machine with no database started. All five integration tests failed and the eight in-process tests passed, so the integration tests cannot pass without their databases. See the [control output](evidence/docker-acceptance/services-stopped.txt).
 
 This run shows that the adapters meet the single-item contract on these local images. It says nothing about managed cloud services, failover or load. All seven image indexes list arm64, but only x86-64 was run.
 
@@ -78,7 +78,7 @@ cargo test --locked --all-features --test contract -- --ignored --nocapture --sk
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-The second command reproduces the four integration tests run on the renamed build. On an appropriate emulator runner, remove the skip flag for all five. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the five integration tests.
+The second command reproduces the four integration tests from the 18 December host run. On an appropriate emulator runner, remove the skip flag for all five. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the five integration tests.
 
 ## Managed verification runner
 

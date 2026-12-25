@@ -1,0 +1,21 @@
+Control run with no database service started. A development machine, not a GitHub runner.
+Commit e65e565, 25 December 2026, rustc 1.100.1, Linux x86-64.
+cargo test --locked --features dynamodb,emulator,oracle,mongo --test contract -- --include-ignored
+
+running 13 tests
+test aws::cannot_overwrite_metadata ... ok
+test corrupted_identity_does_not_escape_repository ... ok
+test aws::native_contract ... FAILED
+test independent_events_spread_even_for_one_match ... ok
+test memory_contract ... ok
+test every_write_belongs_to_exactly_one_read_partition ... ok
+test aws::synthetic_contract ... FAILED
+test reject_ambiguous_or_unbounded_keys ... ok
+test oracle_local_contract ... FAILED
+test tournament_golden_keys ... ok
+test cosmos_local_contract ... FAILED
+test skew_and_single_item_control ... ok
+test mongo_contract ... FAILED
+test result: FAILED. 8 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.29s
+
+Exit status 101. The output reported connection refused on 127.0.0.1 ports 18000, 8081 and 27018, and a failed request to Oracle on 127.0.0.1:18081.
