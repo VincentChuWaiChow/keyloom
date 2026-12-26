@@ -119,8 +119,8 @@ impl Limits {
         let integers = Some((min, max));
         Self { integers, ..self }
     }
-    /// Runs every step of a write of JSON text except the request: values, size, decoding and key.
-    /// It does not know the index attributes.
+    /// Runs every step of a write of JSON text except the request: values, size, decoding, key and
+    /// comparison. It does not know the index attributes.
     pub fn check<T: Entity>(&self, entity: &T) -> Result<()> {
         JsonText(*self).marshal(entity).map(drop)
     }
@@ -172,18 +172,19 @@ pub trait Marshaler {
     type Stored;
     /// Fails with `Unstorable` unless `unmarshal` gives the entity back. Call `Limits::check` first,
     /// because decoding alone does not notice that `Some(NaN)` became `None`. Then decode the stored
-    /// form and compare the key.
+    /// form, compare the key, and check that the decoded entity writes the same JSON.
     fn marshal<T: Entity>(&self, value: &T) -> Result<Self::Stored>;
     fn unmarshal<T: Entity>(&self, stored: Self::Stored) -> Result<T>;
 }
 impl Limits {
     /// The last check of a write. A skipped field without a default would otherwise become a record
     /// that nobody can read, replace or delete. `text` is the entity as JSON, whatever is stored.
-    pub(crate) fn prove<T: Entity>(
+    /// `read` decodes the stored form.
+    pub(crate) fn prove<T: Entity, E: fmt::Display>(
         &self,
         value: &T,
         text: &str,
-        decoded: Result<T, impl fmt::Display>,
+        read: impl Fn() -> Result<T, E>,
     ) -> Result<()> {
         let key = value.key()?;
         let bytes = key.partition().len() + key.id().len();
@@ -194,7 +195,7 @@ impl Limits {
                 reason: format!("it takes {bytes} bytes, more than {max}"),
             });
         }
-        let decoded = decoded.map_err(|e| {
+        let decoded = read().map_err(|e| {
             // Errors are often logged, and most messages of Serde quote a value. These two do not.
             let e = e.to_string();
             let names = ["missing field `", "duplicate field `"];
@@ -230,10 +231,19 @@ impl Limits {
             }
             Ok::<Value, Error>(value)
         };
+        let (before, after) = (parse(text)?, parse(&again)?);
         let mut path = String::new();
         // A type that encrypts with a random nonce never writes the same text twice.
-        if !changed(&parse(text)?, &parse(&again)?, &mut path) || encode(value)? != text {
+        if !changed(&before, &after, &mut path) || encode(value)? != text {
             return Ok(());
+        }
+        // A `HashMap` or `HashSet` that is stored as one text has another order after each read. Two
+        // entries have only two orders, so one more read does not show it reliably.
+        for t in (0..16).flat_map(|_| read()) {
+            let next = encode(&t)?;
+            if next != again && changed(&after, &parse(&next)?, &mut String::new()) {
+                return Ok(());
+            }
         }
         Err(Error::Unstorable {
             path,
@@ -253,10 +263,11 @@ fn changed(a: &Value, b: &Value, path: &mut String) -> bool {
                 path.truncate(back);
                 push(path, name);
                 b.get(name).is_none_or(|b| changed(a, b, path))
-            }) || b.keys().any(|name| {
+            }) || b.iter().any(|(name, b)| {
                 path.truncate(back);
                 push(path, name);
-                !a.contains_key(name)
+                // A flattened `Option` that was `None` comes back with empty fields.
+                !b.is_null() && !a.contains_key(name)
             })
         }
         _ if normal(a) == normal(b) => false,
@@ -283,7 +294,11 @@ fn normal(v: &Value) -> String {
             format!("{{{}}}", sorted(o.iter().map(entry).collect()))
         }
         Value::Number(n) => {
-            let text = n.to_string();
+            // JSON has the shortest digits of a float. An integer with these digits can be another
+            // number.
+            let whole = as_float(n).and_then(|f| f.as_f64());
+            let whole = whole.filter(|f| f.fract() == 0.0);
+            let text = whole.map_or_else(|| n.to_string(), |f| format!("{f:.0}"));
             let (digits, exponent) = digits(&text);
             let minus = text.starts_with('-') && !digits.is_empty();
             format!("{}{digits}e{exponent}", if minus { "-" } else { "" })
@@ -303,9 +318,9 @@ impl Marshaler for JsonText {
     fn marshal<T: Entity>(&self, value: &T) -> Result<String> {
         let limits = self.0;
         let text = limits.text(value)?;
-        limits.prove(value, &text, from_text(&text))?;
+        limits.prove(value, &text, || from_text(&text))?;
         if limits.cosmos_system {
-            limits.prove(value, &text, from_cosmos(&text))?;
+            limits.prove(value, &text, || from_cosmos(&text))?;
         }
         Ok(text)
     }
@@ -331,18 +346,20 @@ fn from_text<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
     // An f32 is written as 1.5e14 and an f64 as 150000000000000.0. Only the second form is handed
     // out as a number, so the notation changes here, and never the number.
     // An integer beyond 64 bits stays one, because a u128 does not accept a float.
-    each_number(&mut value, &|n| {
-        // Other builds parse -0 as a float too.
-        let text = n.to_string();
-        if text != "-0" && !text.contains(['.', 'e', 'E']) {
-            return None;
-        }
-        let f = serde_json::Number::from_f64(n.as_f64()?)?;
-        (digits(&f.to_string()) == digits(&text)).then_some(f)
-    });
+    each_number(&mut value, &as_float);
     // The buffer behind tagged, untagged and flattened types takes no integer beyond 64 bits. The
     // parser hands such a number out as a map, and a `Value` accepts that.
     T::deserialize(&value).or_else(|_| serde_json::from_str(text))
+}
+/// A number that is written as a float, in the notation of an f64, if that has the same digits.
+fn as_float(n: &serde_json::Number) -> Option<serde_json::Number> {
+    // Other builds parse -0 as a float too.
+    let text = n.to_string();
+    if text != "-0" && !text.contains(['.', 'e', 'E']) {
+        return None;
+    }
+    let f = serde_json::Number::from_f64(n.as_f64()?)?;
+    (digits(&f.to_string()) == digits(&text)).then_some(f)
 }
 fn each_number(v: &mut Value, change: &impl Fn(&serde_json::Number) -> Option<serde_json::Number>) {
     match v {
@@ -556,8 +573,7 @@ impl<'c, 'l> Parts<'c, 'l> {
         }
         if let Some(name) = variant {
             check.name(name)?;
-            let dot = if back.0 == 0 { "" } else { "." };
-            let _ = write!(check.path, "{dot}{name}");
+            push(&mut check.path, name);
         }
         Ok(Self {
             check,

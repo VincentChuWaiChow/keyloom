@@ -3,10 +3,10 @@
 //! JSON text stands for Memory, DynamoDB, Firestore, Bigtable and Oracle NoSQL. Where a row depends
 //! on `precise`, the design accepts the change, or serde_json parses another value in that build.
 use super::*;
-use serde::{Deserializer, Serializer, de};
+use serde::{Deserializer, Serializer, de, ser};
 use serde_json::value::RawValue;
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     result::Result,
 };
 
@@ -87,6 +87,7 @@ async fn floats<S: Store>(run: &mut Run<S>) {
     let long = 1.5e14f32;
     // Cosmos DB returns 1.0 as 1. Only `arbitrary_precision` lets a type like this read it.
     let strict = if precise() { Same } else { RECORD };
+    let whole = Reads("F(1.152921504606847e18)");
     rows! { run:
         "Some(NaN)" => nan, [item, item, Same];
         "an infinite f32" => f32::NEG_INFINITY, [v, v, Same];
@@ -103,7 +104,10 @@ async fn floats<S: Store>(run: &mut Run<S>) {
         // Serde takes the first variant that matches. The number has to stay the same.
         "1.5 behind another variant" => F32OrAny::Any(json!(1.5)), [Reads("F(1.5)"); 3];
         "an integer behind a float" => FloatFirst::I(-5), [Reads("F(-5.0)"); 3];
+        "2^60 behind a float" => FloatFirst::I(1 << 60), [whole, v, whole];
         "2^60 + 1 behind a float" => FloatFirst::I((1 << 60) + 1), [v; 3];
+        // The float beside it is 24 larger and has the same digits in JSON.
+        "the digits of a float" => FloatFirst::I(5_000_000_000_000_001_000), [v; 3];
         "more digits than an f32" => F32OrAny::Any(json!(0.123456789)), [v; 3];
         "1e300 behind an f32" => F32OrAny::Any(json!(1e300)), [v; 3];
         "1e300 behind an f32, beside NaN" => (f64::NAN, F32OrAny::Any(json!(1e300))), [No("v[0]"), No("v[0]"), No("v[1]")];
@@ -336,6 +340,49 @@ async fn repeated_names<S: Store>(run: &mut Run<S>) {
 fn lower<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(String::deserialize(d)?.to_lowercase())
 }
+fn unique<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+    let mut list = Vec::deserialize(d)?;
+    list.dedup();
+    Ok(list)
+}
+fn not_blank<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::deserialize(d)?.filter(|s: &String| !s.is_empty()))
+}
+fn positive<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    Ok(i32::deserialize(d)?.abs())
+}
+fn tenfold<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    Ok(i32::deserialize(d)? * 10)
+}
+fn one() -> Option<u8> {
+    Some(1)
+}
+/// A map inside a text, in the random order of the map.
+struct Inner(HashMap<u8, u8>);
+impl Inner {
+    fn new(entries: u8) -> Self {
+        Self((0..entries).map(|n| (n, n)).collect())
+    }
+}
+impl Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.iter().collect::<BTreeMap<_, _>>().fmt(f)
+    }
+}
+impl Serialize for Inner {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let text = serde_json::to_string(&self.0).map_err(ser::Error::custom)?;
+        s.serialize_str(&text)
+    }
+}
+impl<'de> Deserialize<'de> for Inner {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        serde_json::from_str(&text)
+            .map(Self)
+            .map_err(de::Error::custom)
+    }
+}
 #[derive(Serialize, Deserialize)]
 struct Set(HashSet<[u8; 2]>);
 impl Debug for Set {
@@ -352,10 +399,21 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         #[serde(tag = "t")]
         enum Tagged { Wide { n: u128 }, Keys { m: BTreeMap<u8, u8> } }
         struct Default { #[serde(skip)] #[allow(dead_code)] n: u8 }
-        struct Unread { #[serde(skip_deserializing)] admin: bool }
+        struct Unread { #[serde(skip_deserializing)] admin: bool, set: Set }
         #[serde(untagged)]
         enum Short { A { a: u8 }, B { a: u8, b: u8 } }
         struct Lower { #[serde(deserialize_with = "lower")] name: String }
+        struct Unique { #[serde(deserialize_with = "unique")] list: Vec<u8> }
+        struct NotBlank { #[serde(deserialize_with = "not_blank")] s: Option<String> }
+        struct Positive { #[serde(deserialize_with = "positive")] n: i32 }
+        struct Tenfold { #[serde(deserialize_with = "tenfold")] n: i32 }
+        struct One {
+            a: u8,
+            #[serde(default = "one", skip_serializing_if = "Option::is_none")]
+            n: Option<u8>,
+        }
+        struct Profile { nick: Option<String>, bio: Option<String> }
+        struct User { #[serde(flatten)] profile: Option<Profile> }
         struct Pair { x: u8, y: u8 }
         struct Nested { set: Set, inner: Option<Box<Nested>> }
         struct Optional { #[serde(flatten)] pair: Option<Pair>, #[serde(flatten)] rest: Map<u8> }
@@ -389,6 +447,11 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         let (set, inner) = (set(), inner.map(Box::new));
         Some(Nested { set, inner })
     });
+    let alias = || Alias {
+        new: None,
+        rest: map("old", 5),
+    };
+    let empty = Reads("User { profile: Some(Profile { nick: None, bio: None }) }");
     let parsed = Reads(r#"RawValue({"a":[2.5],"b":1})"#);
     let json_text = if precise() { parsed } else { Same };
     rows! { run:
@@ -399,12 +462,21 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "Some(None)" => Some(None::<u8>), [Reads("None"); 3];
         "a skipped field with a default" => Default { n: 5 }, [Reads("Default { n: 0 }"); 3];
         "a text that is read in lower case" => Lower { name: text("Hunter2") }, [No("v.name"); 3];
-        "a field that is never read" => Unread { admin: true }, [No("v.admin"); 3];
+        "a field that is never read" => Unread { admin: true, set: set() }, [No("v.admin"); 3];
+        "a default that comes back for None" => One { a: 1, n: None }, [No("v.n"); 3];
+        "a list that is read shorter" => Unique { list: vec![1, 2, 2] }, [No("v.list"); 3];
+        "a text that is read as None" => NotBlank { s: Some(text("")) }, [No("v.s"); 3];
+        "a number that loses its sign" => Positive { n: -5 }, [No("v.n"); 3];
+        "a number that is read tenfold" => Tenfold { n: 5 }, [No("v.n"); 3];
         "a variant that hides a longer one" => [Short::A { a: 1 }, Short::B { a: 1, b: 2 }], [No("v[1].b"); 3];
         "a pair without its other half" => Optional { pair: None, rest: map("x", 5) }, [No("v.x"); 3];
-        "an alias in a flattened map" => Alias { new: None, rest: map("old", 5) }, [No("v.old"); 3];
-        // It reads back in another order.
+        "an alias in a flattened map" => alias(), [No("v.old"); 3];
+        "an alias in a list" => [alias()], [No("v[0].old"); 3];
+        // Serde finds nothing that is missing, so nothing is lost either.
+        "a flattened None with optional fields" => User { profile: None }, [empty; 3];
+        // These read back in another order.
         "a set" => set(), SAME;
+        "maps as text" => [Inner::new(2), Inner::new(20)], SAME;
         "sets at 40 levels" => sets, SAME;
         // Serde cannot read these two through the buffer behind a tagged type.
         "a u128 in a tagged enum" => Tagged::Wide { n: 5 }, [RECORD, RECORD, No("v.n")];
@@ -435,11 +507,17 @@ fn borrowed<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 }
 types! {
     struct SkippedKey { #[serde(skip_serializing, default = "other")] id: String }
+    struct EmptyKey { #[serde(skip_serializing, default)] id: String }
 }
 fn other() -> String {
     text("other")
 }
 impl Entity for SkippedKey {
+    fn key(&self) -> keyloom::Result<Key> {
+        Key::new("P", &self.id)
+    }
+}
+impl Entity for EmptyKey {
     fn key(&self) -> keyloom::Result<Key> {
         Key::new("P", &self.id)
     }
@@ -463,6 +541,15 @@ async fn unreadable<S: Store>(run: &mut Run<S>) {
     let key = SkippedKey { id: text("mine") };
     run.entity("a skipped key", key, RECORD, &["the record"])
         .await;
+    // The key that comes back is invalid. The caller's own key was fine.
+    let key = EmptyKey { id: text("mine") };
+    run.entity(
+        "a skipped key without a default",
+        key,
+        RECORD,
+        &["the record"],
+    )
+    .await;
     let s = text("a");
     let borrowed = row("borrowed", Borrowed { s });
     run.entity("a borrowed text", borrowed, S::NOT_FROM_BSON, &[])

@@ -23,7 +23,7 @@ The second part fixes defects that exist today. On 25 December 2026, 148 difficu
 ### What changes for existing users
 
 - **Some writes that work today are refused.** Examples are integers beyond 2<sup>53</sup> − 1 on Cosmos DB, values nested 97 levels or deeper, and keys longer than 64 bytes on Oracle NoSQL unless the application sets another limit. The [design](design.md#newly-refused-values) lists all of them.
-- **A stored record that can be read today can still be read and deleted.** If it holds a refused value, it cannot be replaced until that value is changed. A record that is already stuck stays stuck. It has to be repaired with the database's own SDK.
+- **A stored record that can be read today can still be read and deleted**, apart from [known limits 14 and 15](design.md#known-limits). If it holds a refused value, it cannot be replaced until that value is changed. A record that is already stuck stays stuck. It has to be repaired with the database's own SDK.
 - **Some code does not compile any more.** The design lists the [source-level breaks](design.md#source-level-breaks).
 - **A write costs more CPU time.** A record of 6.5 KB took about 75 µs to prepare instead of 7 µs.
 
@@ -125,7 +125,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 
 1. WHEN a mapped entity is opened on an in-memory database, THE adapter SHALL apply the table rule of the declared service, and to the key and the payload both the limits of that service and those of JSON text, which the in-memory database stores.
 2. WHEN two repositories open the same physical table on one in-memory database, they SHALL see the same records.
-3. THE Keyloom crate SHALL offer a check that tells, without a connection, whether an entity fits every supported service. It SHALL cover the values, the encoded size, the decoding step and the key length. It does not cover index attributes.
+3. THE Keyloom crate SHALL offer a check that tells, without a connection, whether an entity fits every supported service. It SHALL cover the values, the encoded size, the decoding step, the comparison and the key length. It does not cover index attributes.
 
 ### Requirement 6: Store a value exactly or refuse it
 

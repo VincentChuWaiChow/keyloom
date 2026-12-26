@@ -41,8 +41,8 @@ The check in front is still needed. JSON text writes `Some(NaN)` and `None` in t
 ## Consequences
 
 - A write costs more CPU time. In a release build on one machine, a JSON record of 6.5 KB took about 75 µs to prepare instead of 7 µs, and one of 260 KB about 3 ms instead of 0.3 ms. A `HashSet` has another order after decoding, so the texts have to be parsed. The same records with a set took about 220 µs and 8 ms. Next to a network request, only the large ones matter.
-- Some writes that worked before are refused, such as 97 levels of nesting. The [design](../.kiro/specs/entity-mapping/design.md#newly-refused-values) lists them all. An old record with such a value can still be read and deleted, if it could be read before.
+- Some writes that worked before are refused, such as 97 levels of nesting. The [design](../.kiro/specs/entity-mapping/design.md#newly-refused-values) lists them all. An old record with such a value can still be read and deleted, if it could be read before, apart from [known limits 14 and 15](../.kiro/specs/entity-mapping/design.md#known-limits).
 - A record that could not be read before stays that way. Repair it with the database's own SDK.
 - Code that looked for `Json` or `Storage` after a value could not be encoded gets `Unstorable`.
 - `OracleNosql` has a constructor and private fields, so code that built the struct by hand has to change.
-- An entity is serialized more than once per write. If its `Serialize` writes something else each time, for example because it encrypts with a random nonce, the comparison is skipped.
+- An entity is serialized more than once per write. If its `Serialize` writes something else each time, for example because it encrypts with a random nonce, the comparison does not apply.

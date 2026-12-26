@@ -53,8 +53,10 @@ impl Marshaler for BsonValue {
         plain(&mut payload);
         // The driver reads names like `$oid` from the bytes, so the proof has to start there too.
         let bytes = to_vec(&doc! {"payload":&payload}).map_err(encoding)?;
-        let read = from_slice::<Document>(&bytes)
-            .and_then(|mut row| from_bson(row.remove("payload").unwrap_or(Bson::Null)));
+        let read = || {
+            let mut row = from_slice::<Document>(&bytes)?;
+            from_bson(row.remove("payload").unwrap_or(Bson::Null))
+        };
         LIMITS.prove(t, &serde_json::to_string(t).map_err(encoding)?, read)?;
         Ok(payload)
     }

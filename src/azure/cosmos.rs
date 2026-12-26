@@ -93,7 +93,7 @@ impl<T: Entity> Backend<T> for Cosmos {
         // the value can be stored, and its length stands for the size that Cosmos DB counts.
         let text = LIMITS.text(t)?;
         LIMITS.fits(text.len() + k.partition().len() + id.len() + ENVELOPE)?;
-        LIMITS.prove(t, &text, from_cosmos(&text))?;
+        LIMITS.prove(t, &text, || from_cosmos(&text))?;
         let data = Row {
             pk: k.partition().into(),
             id: id.clone(),

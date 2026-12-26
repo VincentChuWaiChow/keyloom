@@ -130,7 +130,7 @@ Do not retry a business mutation blindly after a timeout. Read back using a stab
 1. **Check.** Every part of the entity is compared with the limits of the service.
 2. **Encode and measure.** The record and its key must not be larger than the service allows.
 3. **Decode.** The encoded form must decode into the entity type. The result must have the same key and pass the check again. This finds a skipped field without a default, for example.
-4. **Compare.** The decoded entity must write the same JSON as the original. The notation of numbers and the order of lists do not count. This finds a field that got lost on the way.
+4. **Compare.** The decoded entity must write the same JSON as the original. The notation of numbers and the order of lists do not count, and the decoded entity can have additional nulls. This finds a field that got lost on the way.
 
 `Unstorable` has a `path`, such as `group.scores[3]`, `the record` or `the key`, and a `reason`. Neither contains a field value. Both can contain a map key, so do not use secrets or personal data as map keys.
 
@@ -153,19 +153,20 @@ These values are accepted and read back changed.
 
 | Value | Reads back as | Where |
 |---|---|---|
-| Two values that a type writes in the same way, such as `Some(None)` and `None`, or a skipped field and its default | The one that its `Deserialize` picks | Everywhere |
+| Two values that a type writes in the same way, such as `Some(None)` and `None`, or a field with `skip` and its default | The one that its `Deserialize` picks | Everywhere |
+| A flattened `Option` that is `None`, if all fields inside are optional | `Some` with every field `None` | Everywhere |
 | `-0.0` | `0.0` | Cosmos DB |
 | A whole float such as `1.0` inside a `serde_json::Value`, a `bson::Bson` or an untagged enum with an integer variant | `1` | Cosmos DB |
 | `Bson::Int64` that fits 32 bits | `Bson::Int32` | Cosmos DB and JSON text |
 
 The [design](../.kiro/specs/entity-mapping/design.md#accepted-changes) lists the remaining cases. They concern a number in an untagged enum, a field named `_attachments` on Cosmos DB, map types that keep an order, integers that an older version stored on Cosmos DB, and builds that enable `serde_json/arbitrary_precision`. The Oracle SDK enables that feature for the whole program.
 
-**Old records.** A record that an older version stored and could read can still be read and deleted, apart from [known limit 14](../.kiro/specs/entity-mapping/design.md#known-limits) of the design. If it holds a value that is now refused, `replace` returns `Unstorable` until the application changes that value. If the key is too long for the limits of `OracleNosql`, raise the limit. The design lists the [newly refused values](../.kiro/specs/entity-mapping/design.md#newly-refused-values).
+**Old records.** A record that an older version stored and could read can still be read and deleted, apart from [known limits 14 and 15](../.kiro/specs/entity-mapping/design.md#known-limits) of the design. If it holds a value that is now refused, `replace` returns `Unstorable` until the application changes that value. If the key is too long for the limits of `OracleNosql`, raise the limit. The design lists the [newly refused values](../.kiro/specs/entity-mapping/design.md#newly-refused-values).
 
 **Not checked.** These cases can still fail or change.
 
-- `Entity` does not require `PartialEq`, so step 4 compares what the entities write. A change that `Serialize` hides goes unnoticed, and so does a list that comes back in another order.
-- The entity is serialized more than once. If it writes something else each time, step 4 is skipped, and the write can still fail later.
+- `Entity` does not require `PartialEq`, so step 4 compares what the entities write. A change that `Serialize` hides goes unnoticed, and so does a list that comes back in another order. In a build without `serde_json/arbitrary_precision`, so does an integer beyond 64 bits that a type reads through an `f64` and rounds.
+- The entity is serialized more than once. If it writes something else each time, step 4 does not apply, and the write can still fail later. A `HashMap` or `HashSet` that is stored as one text is such a case, because its order changes with every read.
 - `Limits::check` does not know the index attributes of DynamoDB. It also misses some rules of the SDKs. In its default form, the Cosmos DB SDK cannot encode a map whose keys have an `Option` type. The MongoDB driver cannot decode a type that asks for a borrowed `&str`, or a struct that has the name and the field of a `bson` type but other content. The adapters return `Unstorable` for these.
 - The limits come from vendor documentation and local databases. Microsoft writes 2 MB for a Cosmos DB record. Keyloom reads it as 2 MiB, so the service can refuse a record just below the limit. The Cosmos DB emulator counts the form that the SDK sends, which can be larger than the JSON text. The write then returns `Storage`. No managed service has been tested.
 

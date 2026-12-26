@@ -496,13 +496,16 @@ mod bigtable {
     async fn bigtable_malformed_row() -> Result<()> {
         let payload = serde_json::to_vec(&sample())?;
         let (body, rev) = (("payload", &payload[..]), ("rev", &b"1"[..]));
+        // One damaged byte in a name. The rest would still decode.
+        let damaged = payload.iter().map(|b| if *b == b'W' { 0xff } else { *b });
+        let damaged: Vec<u8> = damaged.collect();
         for (reply, expected) in [
             (answer(row(&[body], true)), "Corrupt"),
             (answer(row(&[rev], true)), "Corrupt"),
             (answer(row(&[body, ("rev", b"\xff")], true)), "Corrupt"),
             (answer(row(&[("payload", b"{"), rev], true)), "Json"),
             (answer(row(&[("payload", b"{}"), rev], true)), "Json"),
-            (answer(row(&[("payload", b"\"\xff\""), rev], true)), "Json"),
+            (answer(row(&[("payload", &damaged), rev], true)), "Json"),
             // An answer that stops early is neither a record nor a missing one.
             (answer(row(&[body, rev], false)), "Storage"),
             (

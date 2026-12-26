@@ -148,8 +148,8 @@ Use the versions above or document replacements. Start disposable services on lo
 | DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws:: dynamodb::` |
 | MongoDB | Standalone on 27018 | `mongo` |
 | Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos` |
-| Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `gcp::firestore` |
-| Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `gcp::bigtable` |
+| Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `firestore::` |
+| Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `bigtable::` |
 | Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle` |
 
 ```sh
