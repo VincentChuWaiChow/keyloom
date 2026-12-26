@@ -1,0 +1,4 @@
+# Stops the Azure SDK from asking the VM metadata service at 169.254.169.254 in processes that
+# cargo run and cargo test start.
+[env]
+COSMOS_DISABLE_IMDS = "1"

@@ -29,7 +29,7 @@ impl<T: Entity> Backend<T> for OracleNosql {
             r.version().ok_or(Error::Corrupt)?.clone(),
         )))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&Version>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&Version>) -> Result<Version> {
         let req =
             PutRequest::new(&self.table).value(row(k).string("payload", serde_json::to_string(t)?));
         let req = match expected {
@@ -37,7 +37,7 @@ impl<T: Entity> Backend<T> for OracleNosql {
             None => req.if_absent(),
         };
         let res = req.execute(&self.handle).await.map_err(Error::storage)?;
-        res.version().map(|_| ()).ok_or(Error::Conflict)
+        res.version().cloned().ok_or(Error::Conflict)
     }
     async fn remove(&self, k: &Key, v: &Version) -> Result<()> {
         let result = DeleteRequest::new(&self.table, row(k))

@@ -26,7 +26,7 @@ Using the tournament and region as the sole routing key couples the scorekeeper 
 
 A match uses its immutable match ID and a constant type label. Its bracket and region can change. The repository checks the key on read, replacement and deletion. A backend must reject a conflicting mutation atomically. A read followed by an unconditional write leaves a race window.
 
-The version stays private inside a snapshot. Each backend can use its native token or store a fresh revision. A caller resolving a conflict must re-read the record and reconsider its intended change. A lost response requires reconciliation because a write may already have committed.
+The version stays private inside a snapshot. Each backend can use its native token or store a fresh revision. A caller resolving a conflict must re-read the record and reconsider its intended change. [ADR-0004](Keyloom-ADR-0004.md) lets two methods do this for the caller. A lost response requires reconciliation because a write may already have committed.
 
 ### Keep access costs visible
 

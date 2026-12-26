@@ -34,7 +34,7 @@ As a control, the same 13 tests were built and run on a development machine with
 
 This run shows that the adapters meet the single-item contract on these local images. It says nothing about managed cloud services, failover or load. All seven image indexes list arm64, but only x86-64 was run.
 
-The tests hold no cloud credentials and every database endpoint is a loopback address. One request leaves loopback: at startup the Azure SDK asks the link-local address 169.254.169.254 for VM metadata. It requests no token, and it falls back to a generated ID when nothing answers. GitHub's runners are cloud machines, so the address may answer there.
+The tests hold no cloud credentials and every database endpoint is a loopback address. One request left loopback: at startup the Azure SDK asked the link-local address 169.254.169.254 for VM metadata. It requests no token, and it falls back to a generated ID when nothing answers. GitHub's runners are cloud machines, so the address may answer there. `.cargo/config.toml` has since turned this request off.
 
 ### Floci
 
@@ -93,6 +93,42 @@ The [CI workflow](.github/workflows/ci.yml) runs on every pull request and every
 | Tournament example | Output identical to `routing-results.txt`. |
 
 CI starts no database and contacts no managed service. The integration results in the other sections come from separate runs.
+
+## Failure semantics
+
+25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB Local 3.3.2 and the Cosmos vNext emulator from [compose.yaml](compose.yaml)
+
+`tests/failures/` covers KL-06 for DynamoDB and Cosmos DB. 14 tests need no database and 3 ignored tests need the local engines. All 17 passed. With the adapters from before this change, 8 of them fail.
+
+| Finding on the previous adapters | Seen on | Result now |
+|---|---|---|
+| DynamoDB: a committed create, replace or delete whose response was lost came back as `Conflict`, because the SDK resent it | DynamoDB Local | `Storage` |
+| Cosmos DB: the same | vNext emulator | `Storage` |
+| Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
+
+The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 14 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+
+```sh
+cargo test --locked --all-features --test failures
+cargo test --locked --all-features --test failures -- --include-ignored
+```
+
+## Eloquent-style methods
+
+25 December 2026 · Rust 1.100.1 · Linux x86-64 · the images pinned in [compose.yaml](compose.yaml) and [compose.floci.yaml](compose.floci.yaml)
+
+These runs cover KL-13, the version that `Backend::write` returns, and how the Firestore adapter handles `ABORTED`.
+
+| Check | Result |
+|---|---|
+| `bash scripts/test-local.sh`, all six databases | 22 passed, none ignored. Each contract calls the five methods, then lets eight clients use `first_or_create` and `update_or_create` on one key at the same time. |
+| `bash scripts/test-local.sh floci` | 18 passed, none ignored. |
+| `cargo test --locked --all-features --test failures -- --include-ignored` | 22 passed. This adds five tests that need no database to those under [Failure semantics](#failure-semantics). |
+| `tests/eloquent.rs`, no database | 7 passed. One test runs every sequence of five events around a call, such as a lost answer or a write by another client. |
+| `cargo test --locked`, default features | Passed, including both documentation tests. |
+| Records written by commit `da2ad5f` and by this version | On each of the six databases, both versions read, replaced and deleted each other's record, and rejected each other's stale tokens. A separate program checked this once. It is not in the repository. |
+
+Not tested: any managed service, a Cosmos DB partition split, merge or migration, and how long managed Firestore takes to abort a commit.
 
 ## How to interpret the evidence
 

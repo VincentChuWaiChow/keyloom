@@ -6,12 +6,12 @@ This document defines the repository contract, the reference DynamoDB access pat
 
 ## 1. Scope and ownership
 
-Applications use one typed interface to create, retrieve, replace and delete a single entity. An adapter executes the operation against one configured database. A successful call applies to that database alone.
+Applications use one typed interface to create, retrieve, replace and delete a single entity. KL-13 combines these operations. An adapter executes the operation against one configured database. A successful call applies to that database alone.
 
 | Layer | Responsibility |
 |---|---|
-| Application | Authorization, tenant isolation, immutable identity, query design, retries, deadlines and reconciliation |
-| `keyloom` | Key validation, snapshot identity checks, typed repository, deterministic key helpers |
+| Application | Authorization, tenant isolation, immutable identity, query design, retries other than those of KL-13, deadlines and reconciliation |
+| `keyloom` | Key validation, snapshot identity checks, typed repository, the bounded retry after a conflict in KL-13, deterministic key helpers |
 | Backend | Encoding, atomic conditional mutations, read options and error translation |
 | Deployment | Credentials, network access, tables, indexes, capacity, backups and migrations |
 
@@ -25,7 +25,7 @@ The crate has no query language, cross-cloud transaction, automatic index provis
 
 **KL-02 · Identity.** An entity implements `Serialize + DeserializeOwned + Send + Sync` and returns `Result<Key>` from `key(&self)`. The key is the ordered pair `(partition, id)`. Each component must contain 1–128 bytes from `A-Z a-z 0-9 . _ -`. Values are case-sensitive. Empty values, spaces, delimiter characters and non-ASCII bytes fail with `InvalidKey`. Display names belong in the payload. Tenant-local identifiers must include an unambiguous scope or use separately authorized storage.
 
-**KL-03 · Repository.** Construct `Repository::<T, _>::new(backend)`. All four operations are asynchronous. A snapshot exposes its value for editing and keeps the source key and version private.
+**KL-03 · Repository.** Construct `Repository::<T, _>::new(backend)`. All operations are asynchronous. A snapshot exposes its value for editing and keeps the source key and version private. KL-13 defines the methods that combine these four.
 
 | Method | Input and precondition | Success | Rejection |
 |---|---|---|---|
@@ -34,9 +34,11 @@ The crate has no query language, cross-cloud transaction, automatic index provis
 | `replace(&snapshot)` | Same key, record exists and version matches | Full replacement with a new version | Changed identity fails locally. Stale or missing record returns `Conflict` |
 | `delete(&snapshot)` | Same key, record exists and version matches | Removes exactly that version | Changed identity fails locally. Stale or missing record returns `Conflict` |
 
-**KL-04 · Concurrency.** `Backend<T>` provides `read`, `write` and `remove`. A write with no expected version means insert only. A write with an expected version means compare and replace. Removal always requires a version. An adapter must check and mutate in a single atomic operation. It must never implement this contract with an existence check followed by an unconditional write.
+When an SDK resends a request, the rejection can be `Storage` instead of `Conflict`. KL-06 explains when. Passing an unsaved snapshot of KL-13 to `replace` or `delete` returns `Conflict` without a request.
 
-After success, reload before mutating again. A deleted and recreated record must reject the old snapshot even if its payload is identical. One snapshot must stay with its originating collection and account. The type system does not bind it to a particular client instance.
+**KL-04 · Concurrency.** `Backend<T>` provides `read`, `write` and `remove`. A write with no expected version means insert only. A write with an expected version means compare and replace. Removal always requires a version. A successful write returns the version of the record it stored. The adapter must take it from the write itself, not from a read. An adapter must check and mutate in a single atomic operation. It must never implement this contract with an existence check followed by an unconditional write.
+
+After a successful `create` or `replace`, reload before mutating again. `save` keeps the version in the snapshot current. A deleted and recreated record must reject the old snapshot even if its payload is identical. One snapshot must stay with its originating collection and account. The type system does not bind it to a particular client instance.
 
 ### Minimal use
 
@@ -74,6 +76,33 @@ async fn demonstrate() -> Result<()> {
 
 The example uses assertions for an isolated fixture. Application code must decide how to handle an absent record, a conflict or a failed request.
 
+**KL-13 · Combined operations.** Five methods combine the operations of KL-03. They need nothing from an entity but `key()` and nothing from a backend but `read` and `write`.
+
+| Method | Record exists | Record is missing |
+|---|---|---|
+| `first_or_fail(&key)` | Returns it | Returns `NotFound` |
+| `first_or_new(new)` | Returns it | Returns `new` as an unsaved snapshot, and writes nothing |
+| `save(&mut snapshot)` | Replaces the version that the snapshot holds. An unsaved snapshot returns `Conflict` | Inserts an unsaved snapshot. A stored one returns `Conflict` |
+| `first_or_create(new)` | Returns it unchanged | Inserts `new` |
+| `update_or_create(new, change)` | Applies `change` to the stored record and replaces it | Applies `change` to `new` and inserts it |
+
+`save` puts the new version into the snapshot, so the caller can edit and save again without a read. If it fails, the snapshot stays as it was. `exists` reports whether a snapshot holds a version. `was_recently_created` reports whether a call on this snapshot inserted the record. It is a hint, because the answer to an insert can be lost.
+
+`first_or_create` and `update_or_create` work in rounds of one read and at most one conditional write. Only a `Conflict` from the write starts another round. After eight rounds they return `Conflict`. Any other error ends the call at once. They do not wait between rounds. SDK retries and the resends of the Firestore adapter come on top of this limit.
+
+`change` runs on every stored record that the call reads, and at most once on `new`. A call that loses no race runs it once. It must only edit the entity it gets. If it changes the key, the call returns the error of KL-02 or KL-06 and writes nothing.
+
+| Limit | Consequence |
+|---|---|
+| A database reports a conflict for a write that it stored. Known for the Cosmos driver (KL-06), and for services with the MongoDB protocol that offer retryable writes but do not recognise the repeat. | `update_or_create` applies the change twice. Use a change that recognises its own earlier run. Set `retryWrites=false` for such a MongoDB service. |
+| The call returns `Storage` after its write, or the caller drops it | The write may be stored. A later read that does not show it settles nothing, because the write can still arrive. |
+| Another client deletes the record between the read and the write | `update_or_create` inserts it again. The DynamoDB and Cosmos SDKs can also repeat an insert whose answer was lost, and so restore a record that was deleted in the meantime. |
+| Reads are stale | Rounds are lost until the call returns `Conflict`. No update is lost. |
+| A Cosmos container or a Bigtable column family is missing | `first_or_fail` can return `NotFound`. |
+| The MongoDB driver advises against dropping its futures | Spawn the call and put the timeout on the task. The call then keeps running after the timeout. |
+
+[ADR-0004](Keyloom-ADR-0004.md) explains the retries. The spec in [.kiro/specs/eloquent-style-methods](../.kiro/specs/eloquent-style-methods/design.md) has the design and the list of other Eloquent features.
+
 ## 3. Storage and failure semantics
 
 **KL-05 · Adapter mapping.** Preserve both key components and the entity payload. Applications own schema evolution. An old reader performing a full replacement can drop newer fields. Use dedicated collections and test compatibility before deploying mixed versions.
@@ -90,7 +119,9 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 A candidate TencentDB deployment uses the MongoDB adapter. Check its server version, topology, TLS, shard key, unique constraints and write concern against the real endpoint. Matching a local MongoDB test is insufficient evidence for TencentDB.
 
-**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed.
+**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed, that an unsaved snapshot was passed to `replace` or `delete`, or that a method of KL-13 lost eight rounds. `NotFound` comes only from `first_or_fail`. A stored write whose response has no version returns `Storage`. `Error` is `non_exhaustive`. The DynamoDB and Cosmos SDKs can resend a mutation after an attempt without a definite answer. When a later attempt is then rejected, both adapters return `Storage`, because the earlier attempt may have committed. The Cosmos driver 1.0.0 hides the earlier attempt if a partition split, merge or migration interrupts its retries. A `Conflict` can then still be the caller's own write.
+
+If the caller drops a call, for example through a timeout around it, the outcome is unknown too.
 
 Do not retry a business mutation blindly after a timeout. Read back using a stable operation ID where the domain supplies one. Reconcile before applying another change. For Cosmos, check container existence and permissions independently because the adapter maps point-read HTTP 404 to absence. The host must redact provider diagnostics, tokens, credentials and sensitive keys.
 
@@ -136,7 +167,8 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | KL-01 | Build with no features and with all features. Compile the managed example and run the tournament example. |
 | KL-02 | `reject_ambiguous_or_unbounded_keys` and `corrupted_identity_does_not_escape_repository` |
 | KL-03–05 | Shared test in `tests/support/mod.rs` against each selected adapter. Exactly one writer wins each race. Stale snapshots fail after deletion and recreation. |
-| KL-06 | Exercise denied access, invalid payloads and ambiguous timeouts in an isolated environment. These remain deployment checks. |
+| KL-06 | `tests/failures/` scripts denied access, invalid payloads, unreachable endpoints and lost responses for DynamoDB and Cosmos without a database. Run it with `--all-features`, because the Cosmos cases need `cosmos-emulator`. Its ignored tests repeat the lost responses, and a deleted Cosmos container, against the local engines. Also exercise denied access, invalid payloads and ambiguous timeouts in an isolated environment. These remain deployment checks. |
+| KL-13 | `tests/eloquent.rs` runs every sequence of five events, such as another client's write or a lost answer, on the in-memory store. The shared test calls all five methods on each selected adapter. On local databases, eight clients at once must all succeed. |
 | KL-07–08 | `tournament_golden_keys` and `aws::cannot_overwrite_metadata` |
 | KL-09 | `every_write_belongs_to_exactly_one_read_partition` for N equal to 1, 3, 8 and 64 |
 | KL-10 | `aws::native_contract` and `aws::synthetic_contract` query 21 matches after one moves to another bracket. Expect exactly 20 distinct matches with two results per page. |
@@ -144,7 +176,7 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 
 To add a database, create `src/<provider>/<database>.rs`, declare it in the provider's `mod.rs`, add its SDK and feature to `Cargo.toml`, list the feature under its provider's feature, and call the shared contract from a test. CI finds the feature by itself and fails if no file under `tests/` is gated on it. A new provider also needs a folder, one line in `src/lib.rs`, and a provider feature that `managed` includes. A local emulator needs an entry in `compose.yaml`, or `compose.floci.yaml` for Floci, and in `scripts/test-local.sh` and `docker-acceptance.yml`. Add an arm to `examples/verify_managed.rs` and a row to the README table. To remove a database, delete the same entries. The source of the other adapters stays the same in either case. [ADR-0003](Keyloom-ADR-0003.md) explains the layout.
 
-A new backend must specify its physical key mapping, version lifecycle, error mapping and consistency assumptions. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
+A new backend must specify its physical key mapping, version lifecycle, error mapping and consistency assumptions. It must return the version from the write itself, and `Conflict` only for a write that was not stored. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
 
 ## 7. Local development contract
 

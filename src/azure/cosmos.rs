@@ -18,12 +18,30 @@ struct Row<T> {
 fn guard(v: &Etag) -> ItemWriteOptions {
     ItemWriteOptions::default().with_precondition(Precondition::IfMatch(v.clone()))
 }
+/// The driver repeats a write after a lost response, a timeout or a server error. If the earlier
+/// attempt committed, the repeat is rejected because of the caller's own write.
+///
+/// The driver's "not sent" label is no proof. It also covers an HTTP/2 stream that the server resets
+/// after the commit. A genuine conflict after a refused connection is therefore `Storage` too.
+///
+/// Driver 1.0.0 forgets the earlier attempts when a partition split, merge or migration (410 with
+/// sub-status 1002, 1007 or 1008) interrupts the repeats. That case still ends in `Conflict`.
+fn earlier_attempts_were_refused(err: &CosmosError) -> bool {
+    err.diagnostics().is_some_and(|d| {
+        d.requests().iter().rev().skip(1).all(|attempt| {
+            let status = attempt.status();
+            status.status_code().is_client_error() && !status.is_timeout()
+        })
+    })
+}
 fn failure(err: CosmosError) -> Error {
-    match err.status().status_code() {
-        StatusCode::Conflict | StatusCode::PreconditionFailed | StatusCode::NotFound => {
-            Error::Conflict
-        }
-        _ => Error::storage(err),
+    let status = err.status();
+    // `is_not_found` excludes sub-statuses such as 1003, which report a missing container.
+    let rejected = status.is_conflict() || status.is_precondition_failed() || status.is_not_found();
+    if rejected && earlier_attempts_were_refused(&err) {
+        Error::Conflict
+    } else {
+        Error::storage(err)
     }
 }
 
@@ -43,13 +61,13 @@ impl<T: Entity> Backend<T> for Cosmos {
         let row = r.into_model::<Row<T>>().map_err(Error::storage)?;
         Ok(Some((row.payload, v)))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&Etag>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&Etag>) -> Result<Etag> {
         let data = Row {
             pk: k.partition().into(),
             id: k.id().into(),
             payload: t,
         };
-        match expected {
+        let r = match expected {
             Some(v) => {
                 self.0
                     .replace_item(k.partition().to_owned(), k.id(), data, Some(guard(v)))
@@ -68,7 +86,9 @@ impl<T: Entity> Backend<T> for Cosmos {
                 failure(e)
             }
         })?;
-        Ok(())
+        r.headers().etag().cloned().ok_or_else(|| {
+            Error::storage(std::io::Error::other("stored, no version in the response"))
+        })
     }
     async fn remove(&self, k: &Key, v: &Etag) -> Result<()> {
         self.0

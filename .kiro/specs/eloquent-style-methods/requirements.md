@@ -101,7 +101,7 @@ The [feature list](#eloquent-feature-list) at the end covers the rest of Eloquen
 
 #### Acceptance Criteria
 
-1. THE Repository SHALL perform at most 8 rounds in one call of `first_or_create` or `update_or_create`. This counts calls to the `Backend` trait. An SDK can resend a request on its own. The Firestore adapter resends an aborted commit and reads once more after a rejected replace.
+1. THE Repository SHALL perform at most 8 rounds in one call of `first_or_create` or `update_or_create`. This counts calls to the `Backend` trait. An SDK can resend a request on its own. The Firestore adapter reads once more after a rejected replace or an aborted commit, and can resend an aborted commit.
 2. THE Repository SHALL start another round only after `Error::Conflict` from a write.
 3. IF every round ends in a conflict, THEN THE Repository SHALL return `Error::Conflict`.
 4. THE Repository SHALL NOT wait between rounds, because the crate has no async runtime. A caller that wants to wait can do so and call again.
@@ -132,7 +132,7 @@ The [feature list](#eloquent-feature-list) at the end covers the rest of Eloquen
 3. THE six adapters and the in-memory store SHALL pass the same contract tests for the new methods.
 4. THE new methods SHALL need nothing from `Entity` except `key()`. In particular, they SHALL NOT require `Clone` or `Default`.
 5. THE stored format of every adapter SHALL stay the same.
-6. IF Firestore ends a commit with `ABORTED`, THEN its adapter SHALL send the same commit again, up to 5 times in total, and SHALL return `Error::Storage` if the last one is aborted too.
+6. IF Firestore ends a commit with `ABORTED`, THEN its adapter SHALL read the document. It SHALL return `Error::Conflict` if the condition of the commit no longer holds, and otherwise send the same commit again, up to 5 times in total. It SHALL return `Error::Storage` if the read fails or the last commit is aborted too.
 
 ### Requirement 9: Keep existing behaviour
 

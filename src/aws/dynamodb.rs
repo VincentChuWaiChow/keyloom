@@ -1,9 +1,26 @@
 //! DynamoDB adapter. Project only the attributes required by concrete access paths.
 use crate::{Backend, Entity, Error, Key, Result, nonce};
 use aws_sdk_dynamodb::{
-    Client, operation::query::builders::QueryFluentBuilder, types::AttributeValue as Av,
+    Client,
+    config::{
+        ConfigBag, Intercept, RuntimeComponents,
+        interceptors::{
+            BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef,
+        },
+    },
+    error::{BoxError, SdkError},
+    operation::{
+        delete_item::DeleteItemError, put_item::PutItemError, query::builders::QueryFluentBuilder,
+    },
+    types::AttributeValue as Av,
 };
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 pub type Attributes = Vec<(&'static str, String)>;
 type Item = HashMap<String, Av>;
@@ -28,6 +45,52 @@ fn text<'a>(data: &'a Item, name: &str) -> Result<&'a str> {
 }
 pub fn base_key(data: &Item) -> Result<Key> {
     Key::new(text(data, "pk")?, text(data, "id")?)
+}
+
+/// Attempts that were not rejected with HTTP 4xx. The SDK can resend such a request, and its
+/// condition then fails on the caller's own write. A refused connection also counts, so a genuine
+/// conflict after one is reported as `Storage`.
+///
+/// Counted at transmission because aws-smithy-runtime before 1.16.2 skips `read_after_attempt`
+/// when an attempt times out.
+#[derive(Clone, Debug, Default)]
+struct Undecided(Arc<AtomicUsize>);
+impl Intercept for Undecided {
+    fn name(&self) -> &'static str {
+        "KeyloomUndecided"
+    }
+    fn read_before_transmit(
+        &self,
+        _: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn read_after_transmit(
+        &self,
+        context: &BeforeDeserializationInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        if context.response().status().is_client_error() {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+impl Undecided {
+    fn error<E>(&self, e: SdkError<E>, rejected: fn(&E) -> bool) -> Error
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        if e.as_service_error().is_some_and(rejected) && self.0.load(Ordering::Relaxed) == 0 {
+            Error::Conflict
+        } else {
+            Error::storage(e)
+        }
+    }
 }
 
 impl<T> Dynamo<T> {
@@ -71,10 +134,11 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
             text(&data, "rev")?.to_owned(),
         )))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
+        let rev = nonce();
         let mut item = key(k);
         item.insert("payload".into(), Av::S(serde_json::to_string(t)?));
-        item.insert("rev".into(), Av::S(nonce()));
+        item.insert("rev".into(), Av::S(rev.clone()));
         for (name, value) in (self.project)(t)? {
             if name.is_empty()
                 || value.is_empty()
@@ -97,18 +161,16 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
                 .expression_attribute_names("#rev", "rev")
                 .expression_attribute_values(":v", Av::S(v.clone())),
         };
-        req.send().await.map_err(|e| {
-            if e.as_service_error()
-                .is_some_and(|s| s.is_conditional_check_failed_exception())
-            {
-                Error::Conflict
-            } else {
-                Error::storage(e)
-            }
-        })?;
-        Ok(())
+        let undecided = Undecided::default();
+        req.customize()
+            .interceptor(undecided.clone())
+            .send()
+            .await
+            .map_err(|e| undecided.error(e, PutItemError::is_conditional_check_failed_exception))?;
+        Ok(rev)
     }
     async fn remove(&self, k: &Key, v: &String) -> Result<()> {
+        let undecided = Undecided::default();
         self.client
             .delete_item()
             .table_name(&self.table)
@@ -116,16 +178,12 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
             .condition_expression("#rev = :v")
             .expression_attribute_names("#rev", "rev")
             .expression_attribute_values(":v", Av::S(v.clone()))
+            .customize()
+            .interceptor(undecided.clone())
             .send()
             .await
             .map_err(|e| {
-                if e.as_service_error()
-                    .is_some_and(|s| s.is_conditional_check_failed_exception())
-                {
-                    Error::Conflict
-                } else {
-                    Error::storage(e)
-                }
+                undecided.error(e, DeleteItemError::is_conditional_check_failed_exception)
             })?;
         Ok(())
     }
