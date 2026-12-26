@@ -388,6 +388,12 @@ impl<'de> Deserialize<'de> for Inner {
             .map_err(de::Error::custom)
     }
 }
+fn semicolons<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(d)?.replace(',', ";"))
+}
+fn other_list<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(d)?.replace("[1],\"b\":[", "[],\"b\":[1"))
+}
 /// A map as a list of pairs, in the random order of the map.
 struct Cells<T>(HashMap<u8, T>);
 impl<T: Debug> Debug for Cells<T> {
@@ -453,16 +459,17 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         enum Reason { Known { n: u8, why: Option<u8> }, Unknown { n: u8 } }
         #[serde(untagged)]
         enum Event { Closed { id: u8, reason: Option<u8> }, Paid { id: u8, amount: Option<u8> } }
+        #[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
         #[serde(deny_unknown_fields)]
         struct Known { n: u8, why: Option<u8> }
+        #[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
         #[serde(untagged)]
         enum Strict { Known(Known), Other(Map<Option<u8>>) }
-        struct Turned {
-            #[serde(deserialize_with = "reversed")]
-            from: String,
-            #[serde(deserialize_with = "reversed")]
-            to: String,
-        }
+        struct Turned { id: u8, #[serde(deserialize_with = "reversed")] code: String }
+        struct Semicolons { #[serde(deserialize_with = "semicolons")] s: String }
+        struct OtherList { #[serde(deserialize_with = "other_list")] s: String }
+        #[serde(untagged)]
+        enum Moved { A { a: u8 }, B { b: u8, x: Option<u8> }, C { a: u8, x: Option<u8> }, D { b: u8 } }
         struct Pair { x: u8, y: u8 }
         struct Nested { set: Set<u8>, inner: Option<Box<Nested>> }
         struct Optional { #[serde(flatten)] pair: Option<Pair>, #[serde(flatten)] rest: Map<u8> }
@@ -506,19 +513,30 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
     let integers: BTreeMap<_, _> = (0..9).map(|n| (n, json!(n))).collect();
     let integers = format!("{integers:?}");
     let floats = Cells(floats.into_iter().collect());
+    let turned = [(1, "ab"), (2, "ba")];
+    let turned = turned.map(|(id, code)| Turned {
+        id,
+        code: text(code),
+    });
     let paid = |amount| Event::Paid { id: 1, amount };
     let nulls = Set(('a'..'j')
         .map(|c| map(&c.to_string(), None::<u8>))
         .collect());
-    let strict = |known: fn(u8) -> Strict| {
-        let other = |n| Strict::Other([("n".into(), Some(n)), (format!("{n}"), None)].into());
-        (0..9)
-            .flat_map(|n| [known(n), other(n)])
-            .collect::<Vec<_>>()
+    // Half of the parts have a null that only a map can hold. The other half reads back as `Known`.
+    let halves = |other: fn(u8) -> Strict| {
+        let map = |n| Strict::Other([("n".into(), Some(n)), (format!("{n}"), None)].into());
+        Set((0..9).flat_map(|n| [other(n), map(n)]).collect())
     };
-    let known_first = strict(|n| Strict::Known(Known { n, why: None }));
-    let known_first = format!("{known_first:?}");
-    let strict = strict(|n| Strict::Other(map("n", Some(n))));
+    let known_halves = halves(|n| Strict::Known(Known { n, why: None }));
+    let known_halves = format!("{known_halves:?}");
+    let halves = halves(|n| Strict::Other(map("n", Some(n))));
+    let json_texts = Set((0..9)
+        .map(|n| {
+            (0..13).fold(n.to_string(), |text, _| {
+                format!("{}{}{}", "[".repeat(120), json!(text), "]".repeat(120))
+            })
+        })
+        .collect());
     let sets = (0..40).fold(None, |inner, _| {
         let (set, inner) = (set(), inner.map(Box::new));
         Some(Nested { set, inner })
@@ -548,11 +566,15 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         // The order in `a` changes with each read. That does not excuse the field beside it.
         "a default that is always another" => NewDefault { a: Inner::new(9), id: text("7") }, [No("v.id"); 3];
         "a text that is read in reverse" => Reversed { a: Inner::new(9), s: text("01/02") }, [No("v.s"); 3];
-        "texts that trade places in reverse" => Turned { from: text("12"), to: text("21") }, [No("v.from"); 3];
+        "texts that trade places in a list" => turned, [No("v[0].code"); 3];
+        "a comma that is read as a semicolon" => Semicolons { s: text("a,b") }, [No("v.s"); 3];
         "a null that is left out later" => null(), [No("v.any"); 3];
         "such a null in a list" => [null()], [No("v[0].any"); 3];
         "a null behind a variant with another one" => paid(None), [No("v.amount"); 3];
         "such a variant in a list" => [paid(None)], [No("v[0].amount"); 3];
+        // The second part gets the null that the first one loses.
+        "a null that moves in a list" => [Moved::C { a: 1, x: None }, Moved::D { b: 1 }], [No("v[0].x"); 3];
+        "a number that moves in a JSON text" => OtherList { s: text(r#"{"a":[1],"b":[]}"#) }, [No("v.s"); 3];
         "a text that is read as None" => NotBlank { s: Some(text("")) }, [No("v.s"); 3];
         "a number that loses its sign" => Positive { n: -5 }, [No("v.n"); 3];
         "a number that is read tenfold" => Tenfold { n: 5 }, [No("v.n"); 3];
@@ -571,10 +593,11 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "a map as a list, with sets" => map_sets, SAME;
         "a map as a list, with whole floats" => floats, [Same, Reads(&integers), Same];
         "a set of maps that differ in a null" => nulls, SAME;
-        // Every element gets a null.
+        // The parts get nulls that the original does not have.
         "a set behind a longer variant" => unknown, [Reads(&known); 3];
-        "parts of a list that differ in a null" => strict, [Reads(&known_first); 3];
+        "a set with a null in every second part" => halves, [Reads(&known_halves); 3];
         "sets at 40 levels" => sets, SAME;
+        "a set of JSON texts in JSON texts" => json_texts, SAME;
         // Serde cannot read these two through the buffer behind a tagged type.
         "a u128 in a tagged enum" => Tagged::Wide { n: 5 }, [RECORD, RECORD, No("v.n")];
         "integers as keys in a tagged enum" => keys, [RECORD, RECORD, No("v.m")];
@@ -582,17 +605,6 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "raw 1e999" => raw("1e999"), [No("v"); 3];
         "raw JSON with a private name" => raw(r#"{"$serde_json::private::Number":"5"}"#), [No("v"); 3];
     }
-}
-
-/// The map has another order after each read, and the texts in it always the same. The path can name
-/// each of them, so the table cannot have this row.
-#[test]
-fn texts_that_are_read_in_reverse_are_refused_in_any_order() {
-    #[derive(Serialize, Deserialize)]
-    struct Back(#[serde(deserialize_with = "reversed")] String);
-    let texts = Cells([(1, Back(text("abc"))), (2, Back(text("bca")))].into());
-    let (path, _) = refusal(Limits::TEXT.check(&row("a", texts)));
-    assert!(["v[0][1]", "v[1][1]"].contains(&&*path), "{path}");
 }
 
 /// Writes a text and reads a number. The message of Serde would quote the text.

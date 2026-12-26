@@ -16,7 +16,7 @@ Keyloom used to send whatever Serde produced. Tests with difficult values on the
 
 **A record is proven by decoding it.** Before each write, the adapter decodes what it has encoded, compares the key and checks the decoded entity again. A list of rules cannot know the `Serialize` and `Deserialize` of every application. Decoding finds a skipped field without a default, or a type that does not accept what it wrote.
 
-**Both entities must write the same JSON.** The decoded entity is encoded once more, and the two texts are compared without the notation of numbers, the order of lists and additional nulls. This finds a field that got lost on the way, for example in a field with `skip_deserializing`, or in an untagged enum whose first variant hides a longer one. It does not need `PartialEq`.
+**Both entities must write the same JSON.** The decoded entity is encoded once more, and the two texts are compared without the notation of numbers, additional nulls, the order of lists and the order of the words in a text. This finds a field that got lost on the way, for example in a field with `skip_deserializing`, or in an untagged enum whose first variant hides a longer one. It does not need `PartialEq`. The two orders do not count because a `HashSet`, or a `HashMap` that is stored as one text, has another one after each read.
 
 The check in front is still needed. JSON text writes `Some(NaN)` and `None` in the same way, so the comparison cannot tell them apart.
 
@@ -40,7 +40,7 @@ The check in front is still needed. JSON text writes `Some(NaN)` and `None` in t
 
 ## Consequences
 
-- A write costs more CPU time. In a release build on one machine, a JSON record of 6.5 KB took about 90 µs to prepare instead of 9 µs, and one of 260 KB about 3.5 ms instead of 0.35 ms. A `HashSet` has another order after decoding, so the texts have to be parsed. The same records with a set took about 370 µs and 16 ms. Next to a network request, only the large ones matter.
+- A write costs more CPU time. In a release build on one machine, a JSON record of 6.5 KB took about 90 µs to prepare instead of 9 µs, and one of 260 KB about 3.5 ms instead of 0.35 ms. A `HashSet` has another order after decoding, so the texts have to be parsed. The same records with a set took about 280 µs and 12 ms. Next to a network request, only the large ones matter.
 - Some writes that worked before are refused, such as 97 levels of nesting. The [design](../.kiro/specs/entity-mapping/design.md#newly-refused-values) lists them all. An old record with such a value can still be read and deleted, if it could be read before, apart from [known limits 14 and 15](../.kiro/specs/entity-mapping/design.md#known-limits).
 - A record that could not be read before stays that way. Repair it with the database's own SDK.
 - Code that looked for `Json` or `Storage` after a value could not be encoded gets `Unstorable`.

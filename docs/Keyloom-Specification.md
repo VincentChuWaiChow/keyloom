@@ -130,7 +130,7 @@ Do not retry a business mutation blindly after a timeout. Read back using a stab
 1. **Check.** Every part of the entity is compared with the limits of the service.
 2. **Encode and measure.** The record and its key must not be larger than the service allows.
 3. **Decode.** The encoded form must decode into the entity type. The result must have the same key and pass the check again. This finds a skipped field without a default, for example.
-4. **Compare.** The decoded entity must write the same JSON as the original. The notation of numbers, the order of lists and additional nulls do not count. This finds a field that got lost on the way.
+4. **Compare.** The decoded entity must write the same JSON as the original. The notation of numbers, additional nulls, the order of lists and the order of the words in a text do not count. This finds a field that got lost on the way.
 
 `Unstorable` has a `path`, such as `group.scores[3]`, `the record` or `the key`, and a `reason`. Neither contains a field value. Both can contain a map key, so do not use secrets or personal data as map keys.
 
@@ -166,10 +166,10 @@ The [design](../.kiro/specs/entity-mapping/design.md#accepted-changes) lists the
 
 **Not checked.** These cases can still fail or change.
 
-- `Entity` does not require `PartialEq`, so step 4 compares what the entities write. A change that `Serialize` hides goes unnoticed, and so does a list that comes back in another order. In a build without `serde_json/arbitrary_precision`, so does an integer beyond 64 bits that a type reads through an `f64` and rounds.
+- `Entity` does not require `PartialEq`, so step 4 compares what the entities write. A change that `Serialize` hides goes unnoticed, and so does a list, or the words of a text, that come back in another order. In a build without `serde_json/arbitrary_precision`, so does an integer beyond 64 bits that a type reads through an `f64` and rounds.
 - The entity is serialized more than once. If it writes something else each time, step 4 does not apply, and the write can still fail later.
 - A field with `skip_deserializing` and the current time as its default passes if the entity was created just before the write. Each read then gives another time.
-- A `HashMap` or `HashSet` that is stored as one text comes back in another order. Step 4 accepts that, unless the text is also compressed, encrypted or encoded as Base64. Use a `BTreeMap` or `BTreeSet` there.
+- A `HashMap` or `HashSet` that is stored as one text comes back in another order. Step 4 accepts that if the text is JSON, or if its entries are separated by spaces or by one of `, ; | & ( ) [ ] { }`. Otherwise it can refuse the write, for example if the text is also compressed, encrypted or encoded as Base64. Use a `BTreeMap` or `BTreeSet` there.
 - `Limits::check` does not know the index attributes of DynamoDB. It also misses some rules of the SDKs. In its default form, the Cosmos DB SDK cannot encode a map whose keys have an `Option` type. The MongoDB driver cannot decode a type that asks for a borrowed `&str`, or a struct that has the name and the field of a `bson` type but other content. The adapters return `Unstorable` for these.
 - The limits come from vendor documentation and local databases. Microsoft writes 2 MB for a Cosmos DB record. Keyloom reads it as 2 MiB, so the service can refuse a record just below the limit. The Cosmos DB emulator counts the form that the SDK sends, which can be larger than the JSON text. The write then returns `Storage`. No managed service has been tested.
 
