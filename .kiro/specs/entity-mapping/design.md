@@ -114,7 +114,7 @@ pub trait Connect: Service {
     type Adapter<T: Mapped>: Backend<T>;
     /// Refuses a physical table name. The default uses `check_table`. In memory, the rule is
     /// that of the service that `T` declares.
-    fn accept_table<T: Mapped>(name: &str) -> Result<()> { /* default */ }
+    fn accept_table<T: Mapped>(connection: &Self::Connection, name: &str) -> Result<()> { /* default */ }
     fn open<T: Mapped>(connection: &Self::Connection, table: &str)
         -> impl Future<Output = Result<Self::Adapter<T>>> + Send;
 }
@@ -272,11 +272,11 @@ Keyloom does not offer this as a registry. A registry needs either a closed list
 | Marker | `ID` | Connection | Table rule, from the provider's documentation |
 |---|---|---|---|
 | `aws::DynamoDb` | `aws/dynamodb` | `Client` | 3 to 255 of letters, digits, `_`, `-`, `.` |
-| `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` |
+| `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` or control characters, not `.` or `..`, no space at the end |
 | `gcp::FirestoreNative` | `gcp/firestore` | `FirestoreDatabase` | 1 to 1500 bytes without `/`, and not `.`, `..` or `__x__` |
 | `gcp::CloudBigtable` | `gcp/bigtable` | `BigtableInstance` | 1 to 50 of letters, digits, `_`, `-`, `.`, not starting with `-` or `.` |
 | `oracle::NosqlDatabase` | `oracle/nosql` | `OracleConnection` | A letter, then up to 255 letters, digits or `_` |
-| `MongoDb` | `mongodb` | `mongodb::Database` | No `$` or NUL, no `system.` part, 255 bytes together with the database name. MongoDB allows only 235 for a sharded collection, which is left to the server. |
+| `MongoDb` | `mongodb` | `mongodb::Database` | No `$` or NUL, no `.` at the start, no `system.` part, 255 bytes together with the database name. MongoDB allows only 235 for a sharded collection, which is left to the server. |
 | `Memory` | `memory` | `MemoryTables` | The rule of the service that the entity declares. An entity that declares `Memory` itself needs a name that is not empty, and gets `Limits::TEXT`. |
 
 A name that starts with a letter, holds only letters, digits and `_`, and is 3 to 50 bytes long including the prefix works on all of them. Oracle ignores case and keeps a few reserved words, so do not use names that differ only in case.

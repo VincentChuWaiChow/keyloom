@@ -411,9 +411,11 @@ impl Service for MongoDb {
         mapping::rule(
             (1..=253).contains(&name.len())
                 && !name.contains(['$', '\0'])
+                // Only the server documents this one, with its error.
+                && !name.starts_with('.')
                 && !name.starts_with("system.")
                 && !name.contains(".system."),
-            "no $ or NUL, no system. part, and at most 255 bytes with the database name",
+            "no $ or NUL, no . at the start, no system. part, and at most 253 bytes",
         )
     }
 }

@@ -388,24 +388,34 @@ mod firestore {
 mod bigtable {
     use super::*;
     use bigtable_rs::{
-        bigtable::BigTableConnection,
+        bigtable::{BigTable, BigTableConnection},
         google::bigtable::v2::{
             CheckAndMutateRowRequest, CheckAndMutateRowResponse, ColumnRange, ReadRowsResponse,
             ValueRange,
             column_range::{EndQualifier, StartQualifier},
+            mutation::Mutation,
             read_rows_response::{CellChunk, cell_chunk::RowStatus},
             row_filter::Filter,
             value_range::{EndValue, StartValue},
         },
     };
-    use keyloom::gcp::bigtable::Bigtable;
+    use keyloom::{
+        Database, TableNames,
+        gcp::{
+            CloudBigtable,
+            bigtable::{Bigtable, BigtableInstance},
+        },
+    };
     use std::time::Duration;
 
-    fn adapter(address: &str) -> Bigtable {
+    fn client(address: &str) -> BigTable {
         let timeout = Some(Duration::from_secs(10));
         let connection =
             BigTableConnection::new_with_emulator(address, "local", "local", false, 1, timeout);
-        Bigtable::new(connection.unwrap().client(), "any", "match", "")
+        connection.unwrap().client()
+    }
+    fn adapter(address: &str) -> Bigtable {
+        Bigtable::new(client(address), "any", "match", "")
     }
     fn matched(predicate_matched: bool) -> CheckAndMutateRowResponse {
         CheckAndMutateRowResponse { predicate_matched }
@@ -423,6 +433,31 @@ mod bigtable {
             chunks: cells.iter().enumerate().map(chunk).collect(),
             ..Default::default()
         }
+    }
+
+    /// The emulator ignores app profiles, so only the request shows whether one is sent.
+    #[tokio::test]
+    async fn bigtable_request_has_the_settings_of_the_database() -> Result<()> {
+        let (address, requests) = serve(vec![answer(matched(false))]).await;
+        let instance = BigtableInstance::new(client(&address), "match", "single");
+        let db = Database::<CloudBigtable>::new(instance, TableNames::affixed("eu_", ""));
+        db.repository_here::<Match>()
+            .await?
+            .create(&sample())
+            .await?;
+        let request = decode::<CheckAndMutateRowRequest>(&requests).remove(0);
+        assert_eq!(request.app_profile_id, "single");
+        assert_eq!(
+            request.table_name,
+            "projects/local/instances/local/tables/eu_matches"
+        );
+        for mutation in request.false_mutations {
+            let Some(Mutation::SetCell(cell)) = mutation.mutation else {
+                panic!("a create only sets cells");
+            };
+            assert_eq!(cell.family_name, "match");
+        }
+        Ok(())
     }
 
     /// Without its predicate, a mutation would change another client's record.

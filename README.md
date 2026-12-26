@@ -197,7 +197,7 @@ impl Connections {
 }
 ```
 
-For a second connection to one service, such as another AWS account, declare a type of your own. An entity with `type Service = Reporting` opens only on a `Database<Reporting>`.
+For a second connection to one service, such as another AWS account, declare a type of your own. With `repository`, an entity with `type Service = Reporting` opens only on a `Database<Reporting>`.
 
 ```rust
 use keyloom::NamedConnection;

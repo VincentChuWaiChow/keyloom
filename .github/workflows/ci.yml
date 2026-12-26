@@ -48,10 +48,24 @@ jobs:
       # The example declares DynamoDB for an entity and was built without a feature above.
       - name: No cloud SDK without a feature
         run: |
+          required=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '[.packages[0].dependencies[] | select(.kind == null and (.optional | not)) | .name] | sort | join(" ")')
+          # An SDK that is not optional would be missing from the list below.
+          test "$required" = "serde serde_json sha2 thiserror uuid"
           optional=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].dependencies[] | select(.optional) | .name')
           test -n "$optional"
           tree=$(cargo tree --locked --edges normal --prefix none | cut -d ' ' -f 1)
           if grep -Fx "$optional" <<< "$tree"; then exit 1; fi
+      - name: The compiler names a missing feature
+        run: |
+          app="$RUNNER_TEMP/app"
+          cargo init --quiet --vcs none --lib "$app"
+          cp Cargo.lock "$app"
+          cargo add --quiet --manifest-path "$app/Cargo.toml" --path .
+          echo 'pub fn open(_: keyloom::Database<keyloom::aws::DynamoDb>) {}' > "$app/src/lib.rs"
+          if message=$(cargo check --manifest-path "$app/Cargo.toml" 2>&1); then exit 1; fi
+          echo "$message"
+          grep -F 'no adapter is compiled in for the service `DynamoDb`' <<< "$message"
+          grep -F 'enable the Cargo feature' <<< "$message"
 
   all-features:
     name: All-features tests

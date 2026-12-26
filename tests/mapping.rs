@@ -25,6 +25,13 @@ impl NamedConnection for Reporting {
     type Service = aws::DynamoDb;
 }
 
+/// Another set of tables in memory.
+enum Second {}
+impl NamedConnection for Second {
+    const ID: &'static str = "example/second";
+    type Service = Memory;
+}
+
 macro_rules! on {
     ($($entity:ident $service:ty,)*) => {$(
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,10 +39,11 @@ macro_rules! on {
             id: String,
             count: u64,
             ratio: f64,
+            note: String,
         }
         impl $entity {
             fn new(id: &str) -> Self {
-                Self { id: id.into(), count: 0, ratio: 0.5 }
+                Self { id: id.into(), count: 0, ratio: 0.5, note: String::new() }
             }
         }
         impl Entity for $entity {
@@ -79,12 +87,34 @@ fn each_service_has_the_name_rule_of_its_provider() {
     );
     check::<Reporting>(&["abc"], &["ab"]);
     check::<azure::CosmosNoSql>(
-        &["a", "a b", &umlauts],
-        &["", &x(256), "a/b", "a\\b", "a?", "a#"],
+        &["a", "a b", " a", "a%62", "...", &umlauts],
+        &[
+            "",
+            &x(256),
+            "a/b",
+            "a\\b",
+            "a?",
+            "a#",
+            ".",
+            "..",
+            "a ",
+            "a\tb",
+            "\na",
+            "a\r",
+        ],
     );
     check::<gcp::FirestoreNative>(
-        &["a", "a.b", "__a", "a__", "___", "tür", &x(1500)],
-        &["", ".", "..", "a/b", "__a__", "____", &x(1501)],
+        &["a", "a.b", "__ab", "ab__", "___", "tür", &x(1500)],
+        &[
+            "",
+            ".",
+            "..",
+            "a/b",
+            "__a__",
+            "____",
+            &x(1501),
+            &"ü".repeat(751),
+        ],
     );
     check::<gcp::CloudBigtable>(
         &["_a-b.c", "1", &x(50)],
@@ -96,7 +126,16 @@ fn each_service_has_the_name_rule_of_its_provider() {
     );
     check::<MongoDb>(
         &["a", "a.b", "a b", "systems", &x(253)],
-        &["", "a$b", "a\0b", "system.a", "a.system.b", &x(254)],
+        &[
+            "",
+            "a$b",
+            "a\0b",
+            ".a",
+            "system.a",
+            "a.system.b",
+            &x(254),
+            &"ü".repeat(127),
+        ],
     );
     check::<Memory>(&["a"], &[""]);
     // The advice in the documents: this fits everywhere.
@@ -110,6 +149,36 @@ fn each_service_has_the_name_rule_of_its_provider() {
 }
 
 #[test]
+fn no_index_attributes_without_a_declaration() -> Result<()> {
+    assert_eq!(OnDynamo::new("id").index_attributes()?, []);
+    Ok(())
+}
+
+#[test]
+fn an_id_never_changes() {
+    // Applications compare their configuration with it.
+    let ids = [
+        aws::DynamoDb::ID,
+        azure::CosmosNoSql::ID,
+        gcp::FirestoreNative::ID,
+        gcp::CloudBigtable::ID,
+        oracle::NosqlDatabase::ID,
+        MongoDb::ID,
+        Memory::ID,
+    ];
+    let documented = [
+        "aws/dynamodb",
+        "azure/cosmos-nosql",
+        "gcp/firestore",
+        "gcp/bigtable",
+        "oracle/nosql",
+        "mongodb",
+        "memory",
+    ];
+    assert_eq!(ids, documented);
+}
+
+#[test]
 fn an_environment_names_its_tables() -> Result<()> {
     let plain = memory(TableNames::as_declared());
     assert_eq!(plain.table_name::<OnDynamo>()?, "shared");
@@ -118,6 +187,10 @@ fn an_environment_names_its_tables() -> Result<()> {
     // The exact name belongs to the table, so it counts for every entity in it.
     assert_eq!(staging.table_name::<OnDynamo>()?, "Legacy");
     assert_eq!(staging.table_name::<OnMongo>()?, "Legacy");
+    // A shared default can be replaced for one environment.
+    let twice = TableNames::as_declared().exact::<OnDynamo>("a");
+    let twice = memory(twice.exact::<OnDynamo>("b_2"));
+    assert_eq!(twice.table_name::<OnDynamo>()?, "b_2");
     Ok(())
 }
 
@@ -140,6 +213,19 @@ async fn a_bad_name_is_refused_when_the_entity_is_opened() -> Result<()> {
     let message = refused(spaced.repository_here::<OnReporting>().await);
     assert!(message.starts_with("aws/reporting does not accept"));
     spaced.repository::<OnMemory>().await?;
+    let hidden = memory(TableNames::affixed(".", ""));
+    let message = "mongodb does not accept the table name \".shared\": \
+                   no $ or NUL, no . at the start, no system. part, and at most 253 bytes";
+    assert_eq!(refused(hidden.table_name::<OnMongo>()), message);
+
+    // A connection of its own has the same rules, and the message names it.
+    let empty = || TableNames::as_declared().exact::<OnDynamo>("");
+    let second = Database::<Second>::new(MemoryTables::default(), empty());
+    let message = refused(second.repository_here::<OnMemory>().await);
+    assert!(message.starts_with("example/second does not"), "{message}");
+    // The entity brings the rule of its service into memory here too.
+    let message = refused(second.repository_here::<OnOracle>().await);
+    assert!(message.starts_with("oracle/nosql does not"), "{message}");
     Ok(())
 }
 
@@ -166,14 +252,24 @@ async fn memory_has_the_limits_of_the_declared_service() -> Result<()> {
         }};
     }
     let refused = |path: &str| Some(path.to_owned());
+    // DynamoDB takes 400 KiB, also through a named connection. Firestore takes more.
+    let record = refused("the record");
+    assert_eq!(
+        outcome!(OnDynamo, |e| e.note = "x".repeat(400 << 10)),
+        record
+    );
+    assert_eq!(
+        outcome!(OnReporting, |e| e.note = "x".repeat(400 << 10)),
+        record
+    );
+    assert_eq!(
+        outcome!(OnFirestore, |e| e.note = "x".repeat(400 << 10)),
+        None
+    );
     assert_eq!(outcome!(OnDynamo, |e| e.count = u64::MAX), None);
     assert_eq!(outcome!(OnFirestore, |e| e.count = u64::MAX), None);
     assert_eq!(outcome!(OnCosmos, |e| e.count = 1 << 53), refused("count"));
-    assert_eq!(
-        outcome!(OnReporting, |e| e.id = "x".repeat(128)),
-        None,
-        "a named connection has the limits of its service"
-    );
+    assert_eq!(outcome!(OnMemory, |e| e.count = u64::MAX), None);
     // MongoDB stores NaN, but the JSON text in memory cannot.
     assert_eq!(outcome!(OnMongo, |e| e.ratio = f64::NAN), refused("ratio"));
     assert_eq!(outcome!(OnMemory, |e| e.ratio = f64::NAN), refused("ratio"));
@@ -200,6 +296,14 @@ async fn one_name_is_one_table_in_memory() -> Result<()> {
     assert!(other.get(&one.key()?).await?.is_some());
     again.replace(&row).await?;
     assert!(matches!(first.replace(&row).await, Err(Error::Conflict)));
+    // One physical name is one table, also where the declared names differ.
+    let names = TableNames::as_declared().exact::<OnDynamo>("one");
+    let merged = memory(names.exact::<Match>("one"));
+    let dynamo = merged.repository_here::<OnDynamo>().await?;
+    dynamo.create(&one).await?;
+    let matches = merged.repository_here::<Match>().await?;
+    let read = matches.get(&one.key()?).await.map(|row| row.is_some());
+    assert!(matches!(read, Err(Error::Json(_))), "{read:?}");
     // Another name, and another `MemoryTables`, are other tables.
     assert!(
         db.repository_here::<Match>()

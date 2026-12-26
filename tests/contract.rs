@@ -186,6 +186,13 @@ async fn mongo_contract() -> Result<()> {
     let outcome = async {
         local_contract(&repo).await?;
         mapped::<keyloom::MongoDb>(db.clone(), &name).await?;
+        // MongoDB creates a missing collection, so check that the writes reach the named one.
+        let names = TableNames::as_declared().exact::<Match>(&name);
+        let named = Database::<keyloom::MongoDb>::new(db.clone(), names);
+        let named = named.repository_here::<Match>().await?;
+        named.create(&sample()).await?;
+        repo.delete(&repo.get(&sample().key()?).await?.unwrap())
+            .await?;
         mapped::<TencentDb>(db.clone(), &name).await
     }
     .await;
@@ -195,11 +202,20 @@ async fn mongo_contract() -> Result<()> {
     let opened = async |name: &str| {
         let names = TableNames::as_declared().exact::<Match>(name);
         let db = Database::<TencentDb>::new(db.clone(), names);
-        db.repository_here::<Match>().await
+        let checked = db.table_name::<Match>().map_err(|e| e.to_string());
+        let opened = db.repository_here::<Match>().await;
+        let opened = opened.map_err(|e| e.to_string());
+        assert_eq!(checked.as_ref().err(), opened.as_ref().err());
+        checked
     };
-    opened(&long).await?;
-    let refused = opened(&format!("{long}x")).await;
-    assert!(matches!(refused, Err(Error::InvalidTable { .. })));
+    assert_eq!(opened(&long).await.as_ref(), Ok(&long));
+    for name in [format!("{long}x"), "ü".repeat(126)] {
+        let message = format!(
+            "tencent/mongodb does not accept the table name {name:?}: \
+             at most 255 bytes together with the database name"
+        );
+        assert_eq!(opened(&name).await, Err(message));
+    }
     outcome
 }
 
@@ -360,6 +376,13 @@ mod aws {
         assert_eq!(in_bracket(adapter, "LOWER").await?, 1);
         dynamic.replace(&dynamic.get(&k).await?.unwrap()).await?;
         assert_eq!(in_bracket(adapter, "LOWER").await?, 1);
+        // Attributes that cannot be computed stop the write.
+        let mut unnamed = sample();
+        unnamed.match_id = "unnamed".into();
+        unnamed.group.region = "no spaces".into();
+        let outcome = typed.create(&unnamed).await;
+        assert!(matches!(outcome, Err(Error::InvalidKey)), "{outcome:?}");
+        assert!(typed.get(&unnamed.key()?).await?.is_none());
         // An adapter built by hand does not know the attributes.
         let bare = Repository::<Match, _>::new(Dynamo::new(client.clone(), &table));
         bare.replace(&bare.get(&k).await?.unwrap()).await?;
@@ -508,13 +531,19 @@ async fn oracle_key_limit() -> Result<()> {
         let default = Repository::new(adapter());
         let higher = Limits::TEXT.with_max_key_bytes(65);
         let higher = Repository::new(adapter().with_limits(higher));
-        // A `Database` passes the limits of its connection on.
+        // Without a word about limits, a `Database` has those of the cloud service.
+        let names = TableNames::as_declared().exact::<Match>(table);
+        let connection = OracleConnection::new(handle.clone());
+        let cloud = Database::<keyloom::oracle::NosqlDatabase>::new(connection, names);
+        let cloud = cloud.repository_here::<Match>().await?;
+        // It passes the limits of its connection on.
         let connection = OracleConnection::new(handle.clone()).with_limits(Limits::TEXT);
         let names = TableNames::as_declared().exact::<Match>(table);
         let unlimited = Database::<keyloom::oracle::NosqlDatabase>::new(connection, names);
         let unlimited = unlimited.repository_here::<Match>().await?;
         for (repo, fits, too_long) in [
             (&default, 64, Some(65)),
+            (&cloud, 63, Some(65)),
             (&higher, 65, Some(66)),
             // The longest partition that a `Key` allows.
             (&unlimited, 133, None),

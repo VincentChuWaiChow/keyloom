@@ -195,6 +195,15 @@ mod firestore {
         local_contract(&repository(emulator(), &unique()).await).await?;
         let database = FirestoreDatabase::new(client(emulator()).await, DATABASE);
         mapped::<FirestoreNative>(database, &unique()).await?;
+        // Firestore creates a missing collection, so check that the writes reach the named one.
+        let collection = unique();
+        let names = TableNames::as_declared().exact::<Match>(&collection);
+        let database = FirestoreDatabase::new(client(emulator()).await, DATABASE);
+        let named = Database::<FirestoreNative>::new(database, names);
+        let named = named.repository_here::<Match>().await?;
+        named.create(&sample()).await?;
+        let direct = repository::<Match>(emulator(), &collection).await;
+        assert!(direct.get(&sample().key()?).await?.is_some());
         accepts_every_key(&repository(emulator(), &unique()).await).await?;
         // Google's emulator enforces the 1 MiB limit of Standard edition.
         if use_floci() {

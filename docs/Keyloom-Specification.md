@@ -188,16 +188,16 @@ A `Database<S>` holds one connection to the service `S` and the table names of o
 
 A service without its Cargo feature, or a client of another service, does not compile either.
 
-**Table names.** `TableNames` turns the logical name into the physical one with a prefix, a suffix, or an exact name for that table. There is no default, so an environment without a prefix has to say `as_declared()`. Two entities with the same logical name share one physical table in one `Database`. They then need different ids in their keys, because the type is not stored. A name that breaks the rule of the service returns `InvalidTable` with the name, the service and the rule. That happens before a connection is used.
+**Table names.** `TableNames` turns the logical name into the physical one with a prefix, a suffix, or an exact name for that table. There is no default, so an environment without a prefix has to say `as_declared()`. Two entities with the same logical name share one physical table in one `Database`. They then need different ids in their keys, because the type is not stored. A name that breaks the rule of the service returns `InvalidTable` with the name, the rule, and the service or the named connection. That happens before anything is sent. In memory, the length together with a MongoDB database name is not checked, because there is no database name.
 
 | Service | `ID` | Connection | Table name |
 |---|---|---|---|
 | `aws::DynamoDb` | `aws/dynamodb` | `Client` | 3 to 255 of letters, digits, `_`, `-`, `.` |
-| `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` |
+| `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` or control characters, not `.` or `..`, no space at the end |
 | `gcp::FirestoreNative` | `gcp/firestore` | `FirestoreDatabase` | 1 to 1500 bytes without `/`, and not `.`, `..` or `__x__` |
 | `gcp::CloudBigtable` | `gcp/bigtable` | `BigtableInstance` | 1 to 50 of letters, digits, `_`, `-`, `.`, not starting with `-` or `.` |
 | `oracle::NosqlDatabase` | `oracle/nosql` | `OracleConnection` | A letter, then up to 255 letters, digits or `_` |
-| `MongoDb` | `mongodb` | `mongodb::Database` | No `$` or NUL, no `system.` part, at most 255 bytes together with the database name |
+| `MongoDb` | `mongodb` | `mongodb::Database` | No `$` or NUL, no `.` at the start, no `system.` part, at most 255 bytes together with the database name |
 | `Memory` | `memory` | `MemoryTables` | The rule of the service that the entity declares |
 
 Letters are ASCII letters where a rule names them. A name that starts with a letter, has only letters, digits and `_`, and is 3 to 50 bytes long works everywhere. Oracle ignores case, so do not let two names differ only in case. The service still decides about reserved words and other limits, such as 235 bytes for a sharded MongoDB collection.
@@ -259,7 +259,7 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | KL-06 | `tests/failures/` scripts denied access, invalid payloads, unreachable endpoints and lost responses for every adapter without a database. Run it with `--all-features`, because the Cosmos and Bigtable cases need their emulator features. Its ignored tests repeat the lost responses against the local DynamoDB, Cosmos, Oracle and MongoDB engines, and delete a Cosmos container. The contract tests repeat them against the Firestore and Bigtable emulators. `scripts/test-local.sh` runs all of these. Denied access and ambiguous timeouts on a managed service remain deployment checks. |
 | KL-13 | `tests/eloquent.rs` runs every sequence of five events, such as another client's write or a lost answer, on the in-memory store. The shared test calls all five methods on each selected adapter. On local databases, eight clients at once must all succeed. |
 | KL-14 | `tests/values/` has a table of difficult values with the expected result for each backend. It runs in memory by default and on each local database through `scripts/test-local.sh`. The table runs with both encodings of the Cosmos DB SDK. The failure tests check that a value that cannot be encoded causes no request. |
-| KL-15 | `tests/mapping.rs` checks names, limits, foreign snapshots, a choice at run time and a service defined in the test, all in memory. The contract test of each database runs the shared contract through its `Database`, typed and as a `DynRepository`, and `aws::mapped_contract` checks that a record stays in its index. The documentation tests of `src/mapping.rs` hold what must not compile, each with a twin that does. CI checks that a build without features has no cloud SDK. |
+| KL-15 | `tests/mapping.rs` checks names, limits, foreign snapshots, a choice at run time and a service defined in the test, all in memory. The contract test of each database runs the shared contract through its `Database`, typed and as a `DynRepository`, and `aws::mapped_contract` checks that a record stays in its index. The documentation tests of `src/mapping.rs` hold what must not compile, each with a twin that does. `bigtable_request_has_the_settings_of_the_database` in `tests/failures/gcp.rs` checks the app profile. CI checks that a build without features has no cloud SDK, and that the compiler names a missing feature. |
 | KL-07–08 | `tournament_golden_keys` and `aws::cannot_overwrite_metadata` |
 | KL-09 | `every_write_belongs_to_exactly_one_read_partition` for N equal to 1, 3, 8 and 64 |
 | KL-10 | `aws::native_contract` and `aws::synthetic_contract` query 21 matches after one moves to another bracket. Expect exactly 20 distinct matches with two results per page. |

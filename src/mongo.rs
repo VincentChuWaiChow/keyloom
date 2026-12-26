@@ -1,6 +1,7 @@
 //! MongoDB protocol. Use an acknowledged write concern and shard on _id if sharded.
 use crate::{
     Backend, Connect, Entity, Error, Key, Limits, Mapped, MongoDb, Result, Service,
+    mapping::{checked, invalid, rule},
     marshal::{Marshaler, NUMBER, encoding},
     nonce,
 };
@@ -111,15 +112,14 @@ impl<T: Entity> Backend<T> for Mongo {
 impl Connect for MongoDb {
     type Connection = Database;
     type Adapter<T: Mapped> = Mongo;
-    async fn open<T: Mapped>(database: &Database, table: &str) -> Result<Mongo> {
+    fn accept_table<T: Mapped>(database: &Database, name: &str) -> Result<()> {
+        checked::<Self>(name)?;
         // The limit counts `database.collection`, so the rule for the name alone cannot decide it.
-        if database.name().len() + 1 + table.len() > 255 {
-            return Err(Error::InvalidTable {
-                name: table.into(),
-                service: Self::ID,
-                rule: "at most 255 bytes together with the database name",
-            });
-        }
+        let fits = database.name().len() + 1 + name.len() <= 255;
+        rule(fits, "at most 255 bytes together with the database name")
+            .map_err(|rule| invalid::<Self>(name, rule))
+    }
+    async fn open<T: Mapped>(database: &Database, table: &str) -> Result<Mongo> {
         Ok(Mongo(database.collection(table)))
     }
 }

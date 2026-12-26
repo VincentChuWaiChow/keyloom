@@ -52,8 +52,9 @@ pub trait Connect: Service {
     type Connection: Send + Sync;
     type Adapter<T: Mapped>: Backend<T>;
     /// Refuses a physical table name that the service does not accept. In memory, the rule is
-    /// that of the service that `T` declares.
-    fn accept_table<T: Mapped>(name: &str) -> Result<()> {
+    /// that of the service that `T` declares. The connection only gives the limits of its own
+    /// names, and nothing is sent.
+    fn accept_table<T: Mapped>(_connection: &Self::Connection, name: &str) -> Result<()> {
         checked::<Self>(name)
     }
     /// `table` is the physical name and has passed `accept_table`.
@@ -64,7 +65,7 @@ pub trait Connect: Service {
 }
 
 /// A second connection to a service, such as another AWS account. An entity can declare it, and a
-/// `Database` of it is another type, so the two connections cannot be mixed up.
+/// `Database` of it is another type, so `repository` cannot mix up the two connections.
 // Every NamedConnection is a Connect, so the compiler reports a missing feature with this trait.
 #[diagnostic::on_unimplemented(
     message = "no adapter is compiled in for the service `{Self}`",
@@ -85,8 +86,20 @@ impl<N: NamedConnection> Service for N {
 impl<N: NamedConnection<Service: Connect>> Connect for N {
     type Connection = <N::Service as Connect>::Connection;
     type Adapter<T: Mapped> = <N::Service as Connect>::Adapter<T>;
-    fn accept_table<T: Mapped>(name: &str) -> Result<()> {
-        N::Service::accept_table::<T>(name)
+    fn accept_table<T: Mapped>(c: &Self::Connection, name: &str) -> Result<()> {
+        N::Service::accept_table::<T>(c, name).map_err(|error| match error {
+            // Two connections to one service can have different table names, so say which one.
+            Error::InvalidTable {
+                name,
+                service,
+                rule,
+            } if service == N::Service::ID => Error::InvalidTable {
+                name,
+                service: N::ID,
+                rule,
+            },
+            other => other,
+        })
     }
     async fn open<T: Mapped>(c: &Self::Connection, table: &str) -> Result<Self::Adapter<T>> {
         N::Service::open(c, table).await
@@ -105,7 +118,7 @@ impl<S: Connect> Database<S> {
     /// The checked physical name, for code that builds an adapter itself.
     pub fn table_name<T: Mapped>(&self) -> Result<String> {
         let name = self.tables.resolve(T::TABLE);
-        S::accept_table::<T>(&name)?;
+        S::accept_table::<T>(&self.connection, &name)?;
         Ok(name)
     }
     /// Opens the entity on the service it declares. Any other service is a compile error.
@@ -143,7 +156,7 @@ impl TableNames {
             exact: BTreeMap::new(),
         }
     }
-    /// Uses `name` as it is, for every entity that shares the table of `T`.
+    /// Uses `name` as it is, for every entity that shares the table of `T`. The last call counts.
     pub fn exact<T: Mapped>(mut self, name: impl Into<String>) -> Self {
         self.exact.insert(T::TABLE, name.into());
         self
@@ -156,12 +169,15 @@ impl TableNames {
     }
 }
 
-fn checked<S: Service + ?Sized>(name: &str) -> Result<()> {
-    S::check_table(name).map_err(|rule| Error::InvalidTable {
+pub(crate) fn checked<S: Service + ?Sized>(name: &str) -> Result<()> {
+    S::check_table(name).map_err(|rule| invalid::<S>(name, rule))
+}
+pub(crate) fn invalid<S: Service + ?Sized>(name: &str, rule: &'static str) -> Error {
+    Error::InvalidTable {
         name: name.into(),
         service: S::ID,
         rule,
-    })
+    }
 }
 /// ASCII letters, digits and the bytes in `more`.
 pub(crate) fn words(name: &str, more: &[u8]) -> bool {
@@ -187,7 +203,7 @@ pub struct MemoryTables(Mutex<HashMap<String, Rows>>);
 impl Connect for Memory {
     type Connection = MemoryTables;
     type Adapter<T: Mapped> = Memory;
-    fn accept_table<T: Mapped>(name: &str) -> Result<()> {
+    fn accept_table<T: Mapped>(_: &MemoryTables, name: &str) -> Result<()> {
         checked::<T::Service>(name)
     }
     async fn open<T: Mapped>(all: &MemoryTables, table: &str) -> Result<Memory> {
@@ -251,7 +267,8 @@ impl NamedConnection for Second {
         r#"impl Mapped for Item { const TABLE: &'static str = "items"; type Service = Memory; }"#, not
         r#"impl Mapped for Item { type Service = Memory; }"#);
     only!(no_declaration:
-        r#"fn open(memory: Memory) { Repository::<Item, _>::new(memory); }"#, not
+        r#"impl Mapped for Item { const TABLE: &'static str = "items"; type Service = Memory; }
+           async fn open(db: Database<Memory>) { db.repository_here::<Item>().await; }"#, not
         r#"async fn open(db: Database<Memory>) { db.repository_here::<Item>().await; }"#);
     #[cfg(not(feature = "dynamodb"))]
     only!(no_feature:
