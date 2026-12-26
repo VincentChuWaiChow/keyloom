@@ -135,11 +135,7 @@ async fn check(provider: &str) -> Check<()> {
                 .compartment_id(&required("EP_OCI_COMPARTMENT")?)?
                 .build()
                 .await?;
-            run(keyloom::oracle::nosql::OracleNosql {
-                handle,
-                table: target,
-            })
-            .await
+            run(keyloom::oracle::nosql::OracleNosql::new(handle, target)).await
         }
         "tencent" => {
             use mongodb::options::{ClientOptions, Tls, WriteConcern};

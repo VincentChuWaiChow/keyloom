@@ -2,7 +2,7 @@
 
 ## Overview
 
-Two pull requests, and a third if typed attributes are chosen. Marshalling comes first, because it stops new records from getting stuck and because the mapping uses its limits.
+Three pull requests. Marshalling comes first, because it stops new records from getting stuck and because the mapping uses its limits.
 
 **Before task 1:** Start each pull request from the current `main`. It has what these tasks need from [PR 6](https://github.com/VincentChuWaiChow/keyloom/pull/6) and [PR 8](https://github.com/VincentChuWaiChow/keyloom/pull/8). The follow-up of PR 6 changes some of the same functions. Neither has to come first. Bring in the other when it is merged.
 
@@ -10,50 +10,50 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
 
 ### Pull request 1: marshalling
 
-- [ ] 1. Add the module `src/marshal.rs`
-  - [ ] 1.1 Add `Error::Unstorable`
+- [x] 1. Add the module `src/marshal.rs`
+  - [x] 1.1 Add `Error::Unstorable`
     - _Requirements: 6.7_
-  - [ ] 1.2 Add `Limits` with the constants for JSON text, DynamoDB, Bigtable, Cosmos DB, MongoDB, Oracle NoSQL and `PORTABLE`, the public methods to build limits for a service outside Keyloom, and the walk through a value that keeps the path. Look for repeated names in structs too, because a tagged enum can repeat its tag
+  - [x] 1.2 Add `Limits` with the constants for JSON text, DynamoDB, Bigtable, Cosmos DB, MongoDB, Oracle NoSQL and `PORTABLE`, the public methods to build limits for a service outside Keyloom, and the walk through a value that keeps the path. Look for repeated names in structs too, because a tagged enum can repeat its tag
     - _Requirements: 6.2, 6.3, 6.4, 6.5, 6.7, 6.9, 12.1_
-  - [ ] 1.3 Add the trait `Marshaler` and `JsonText`, with the size limit, the key limit and the decoding step, and `Limits::check` on top of it. For the limits of Cosmos DB, also decode the text in the form in which that service returns it. Leave out the text of a Serde error that can quote a value
+  - [x] 1.3 Add the trait `Marshaler` and `JsonText`, with the size limit, the key limit and the decoding step, and `Limits::check` on top of it. For the limits of Cosmos DB, also decode the text in the form in which that service returns it. Leave out the text of a Serde error that can quote a value
     - _Requirements: 5.3, 6.1, 6.6, 6.8, 7.1, 7.2, 7.3, 7.4_
-  - [ ] 1.4 Decode through `serde_json::Value` when `arbitrary_precision` is on, with every number that is written as a float in the notation of an `f64` if that has the same digits. Leave integers as they are, and read the text directly if this way fails
+  - [x] 1.4 Decode through `serde_json::Value` when `arbitrary_precision` is on, with every number that is written as a float in the notation of an `f64` if that has the same digits. Leave integers as they are, and read the text directly if this way fails
     - _Requirements: 8.1, 8.2_
 
-- [ ] 2. Use it in every adapter
-  - [ ] 2.1 Use `JsonText` in `Memory`, `aws/dynamodb.rs`, `gcp/bigtable.rs`, `gcp/firestore.rs` and `oracle/nosql.rs`. On DynamoDB, count the whole item with its index attributes
+- [x] 2. Use it in every adapter
+  - [x] 2.1 Use `JsonText` in `Memory`, `aws/dynamodb.rs`, `gcp/bigtable.rs`, `gcp/firestore.rs` and `oracle/nosql.rs`. On DynamoDB, count the whole item with its index attributes
     - _Requirements: 6.1, 6.6, 11.1_
-  - [ ] 2.2 Check the value in `azure/cosmos.rs`. Decode it as a read does, with the entry that the service adds and without the decimal point of whole floats, and read a whole number beyond 2<sup>53</sup> as the float it was. Return `Unstorable` when the SDK cannot encode the record
+  - [x] 2.2 Check the value in `azure/cosmos.rs`. Decode it as a read does, with the entry that the service adds and without the decimal point of whole floats, and read a whole number beyond 2<sup>53</sup> as the float it was. Return `Unstorable` when the SDK cannot encode the record
     - _Requirements: 6.1, 6.3, 6.4, 6.6, 8.1_
-  - [ ] 2.3 Add the BSON form in `mongo.rs`: plain numbers in every build, and the decoding step from bytes, because the driver changes some names only there
+  - [x] 2.3 Add the BSON form in `mongo.rs`: plain numbers in every build, and the decoding step from bytes, because the driver changes some names only there
     - _Requirements: 6.1, 6.4, 6.6, 8.1_
-  - [ ] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it in `examples/verify_managed.rs` with the default limits, and in `tests/contract.rs` with `Limits::TEXT`. That test and `tests/failures/oracle.rs` use the fields today, so they have to keep a handle of their own
+  - [x] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it with the default limits in `examples/verify_managed.rs` and in `tests/contract.rs`. That test and `tests/failures/oracle.rs` use the fields today, so they have to keep a handle of their own
     - _Requirements: 9.1, 9.2, 9.3_
 
-- [ ] 3. Test the values
-  - [ ] 3.1 Write the table of difficult values and the test with 40,000 floats in `tests/values.rs`, with the expected outcome per database, and run them in memory
+- [x] 3. Test the values
+  - [x] 3.1 Write the table of difficult values and the test with 40,000 floats in `tests/values/`, with the expected outcome per database, and run them in memory
     - Include a record that is too large, a skipped field, a key of 65 bytes, a repeated tag, two flattened maps, a flattened map beside a tagged enum, a field `_attachments` beside `_ts`, the integer 10<sup>20</sup> as a `u128` and in a `Value` inside flattened, tagged and untagged types, the floats 2<sup>60</sup>, 3.460447456121841e16 and 562949953421312.25 inside a `Value`, and a secret value that does not decode
     - Replace every accepted record unchanged after the read
     - **Properties 1, 2, 6 and 8**
     - _Requirements: 5.3, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 7.2, 7.3, 7.4_
-  - [ ] 3.2 Run the same table on every local database, with one adapter in the build and with all of them. On Cosmos DB, run it with the text form and with the default binary form. Add it to `scripts/test-local.sh` and to the Docker workflow
+  - [x] 3.2 Run the same table on every local database, with one adapter in the build and with all of them. On Cosmos DB, run it with the text form and with the default binary form. Add it to `scripts/test-local.sh` and to the Docker workflow
     - **Property 4**
     - _Requirements: 8.1, 8.2, 8.3_
-  - [ ] 3.3 Change the tests for a value that cannot be encoded, one per adapter in `tests/failures/`, to expect `Unstorable`
+  - [x] 3.3 Change the tests for a value that cannot be encoded, one per adapter in `tests/failures/`, to expect `Unstorable`
     - **Property 3**
     - _Requirements: 6.2, 6.7_
-  - [ ] 3.4 Write records with the previous version on every local database and read them with the new one, then the other way round. This is a one-time check
+  - [x] 3.4 Write records with the previous version on every local database and read them with the new one, then the other way round. This is a one-time check
     - Read and delete an old record with a refused value, and expect `Unstorable` from `replace`
     - Without a database, read random records of many shapes with both versions and in both kinds of build. The new version has to read whatever the old one reads. In the scratch copy, two errors of this kind passed the table of values
     - **Property 7**
     - _Requirements: 11.1, 11.5_
-  - [ ] 3.5 Test the key limit on local Oracle NoSQL with 64 and 65 bytes: with the default limits, with a higher limit and with `Limits::TEXT`. Read and delete a longer key with the default limits
+  - [x] 3.5 Test the key limit on local Oracle NoSQL with 64 and 65 bytes: with the default limits, with a higher limit and with `Limits::TEXT`. Read and delete a longer key with the default limits
     - _Requirements: 9.1, 9.2, 9.3_
 
-- [ ] 4. Update the documents for this part of the [table in the design](design.md#changes-to-the-documents): KL-01 (marshalling), KL-02, KL-05, KL-06 (`Unstorable`), the values in the ownership table, the new KL-14 with its row in the acceptance table, a decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
+- [x] 4. Update the documents for this part of the [table in the design](design.md#changes-to-the-documents): KL-01 (marshalling), KL-02, KL-05, KL-06 (`Unstorable`), the values in the ownership table, the new KL-14 with its row in the acceptance table, a decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
   - _Requirements: 6.8, 11.3, 11.4, 11.6_
 
-- [ ] 5. Checkpoint: review and open pull request 1
+- [x] 5. Checkpoint: review and open pull request 1
   - Run rustfmt, Clippy with warnings denied for every feature, the default and all-features tests, the tournament example, and the Docker tests for all six databases and Floci
   - Review the finished diff with independent reviewers and fix what they find
   - Name the source-level breaks and the newly refused values in the description
@@ -106,17 +106,16 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
 
 ### Pull request 3: typed attributes on DynamoDB
 
-- [ ]* 12. Only if Vince chooses typed attributes
-  - [ ]* 12.1 Read both forms of `payload`, and release that first
+- [ ] 12. Store typed attributes in the tables that ask for them
+  - [ ] 12.1 Read both forms of `payload`, and release that first
     - _Requirements: 13.2, 13.5_
-  - [ ]* 12.2 Add the marker `aws::DynamoDbTyped` with its own limits, and write the map form for entities that declare it
+  - [ ] 12.2 Add the marker `aws::DynamoDbTyped` with its own limits, and write the map form for entities that declare it
     - _Requirements: 13.1, 13.3, 13.4, 13.6_
-  - [ ]* 12.3 Run the table of difficult values and the shared contract with both forms, and read rows of one form through the other marker
+  - [ ] 12.3 Run the table of difficult values and the shared contract with both forms, and read rows of one form through the other marker
     - _Requirements: 13.2, 13.4_
 
 ## Notes
 
-- Tasks marked with `*` are optional.
 - In pull request 1, tasks 2.1 to 2.4 can run at the same time once task 1 is done. Task 3.3 can run beside 3.1 and 3.2.
 - In pull request 2, tasks 7.1, 7.2 and 8 can run at the same time once task 6 is done.
 - `Memory` gets private fields and keeps `Memory::default()`.

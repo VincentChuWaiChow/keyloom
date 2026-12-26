@@ -1,13 +1,37 @@
 //! Oracle NoSQL Database. The table uses PRIMARY KEY (SHARD(pk), id).
-use crate::{Backend, Entity, Error, Key, Result};
+use crate::{
+    Backend, Entity, Error, Key, Limits, Result,
+    marshal::{JsonText, Marshaler},
+};
 use oracle_nosql_rust_sdk::{
     DeleteRequest, GetRequest, Handle, PutRequest, Version,
     types::{Consistency, MapValue},
 };
 
+/// The cloud service limits the primary key. The size of a row depends on the server.
+/// <https://docs.oracle.com/en/cloud/paas/nosql-cloud/dtddt/oracle-nosql-database-cloud-service-limits.html>
+const CLOUD: Limits = Limits::TEXT.with_max_key_bytes(64);
 pub struct OracleNosql {
-    pub handle: Handle,
-    pub table: String,
+    handle: Handle,
+    table: String,
+    codec: JsonText,
+}
+impl OracleNosql {
+    /// Refuses to write a key of more than 64 bytes, because Oracle documents that limit for its
+    /// cloud service.
+    pub fn new(handle: Handle, table: impl Into<String>) -> Self {
+        Self {
+            handle,
+            table: table.into(),
+            codec: JsonText(CLOUD),
+        }
+    }
+    /// [`Limits::TEXT`] fits a server of your own, which has no such limit. If Oracle raised yours,
+    /// add [`Limits::with_max_key_bytes`].
+    pub fn with_limits(self, limits: Limits) -> Self {
+        let codec = JsonText(limits);
+        Self { codec, ..self }
+    }
 }
 fn row(k: &Key) -> MapValue {
     MapValue::new().str("pk", k.partition()).str("id", k.id())
@@ -29,11 +53,11 @@ impl<T: Entity> Backend<T> for OracleNosql {
             _ => return Err(Error::Corrupt),
         };
         let body = data.get_string("payload").ok_or(Error::Corrupt)?;
-        Ok(Some((serde_json::from_str(&body)?, version.clone())))
+        Ok(Some((self.codec.unmarshal(body)?, version.clone())))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Version>) -> Result<Version> {
-        let req =
-            PutRequest::new(&self.table).value(row(k).string("payload", serde_json::to_string(t)?));
+        let body = self.codec.marshal(t)?;
+        let req = PutRequest::new(&self.table).value(row(k).string("payload", body));
         let req = match expected {
             Some(v) => req.if_version(v),
             None => req.if_absent(),

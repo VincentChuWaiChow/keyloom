@@ -1,11 +1,16 @@
 //! MongoDB protocol. Use an acknowledged write concern and shard on _id if sharded.
-use crate::{Backend, Entity, Error, Key, Result, nonce};
+use crate::{
+    Backend, Entity, Error, Key, Limits, Result,
+    marshal::{Marshaler, NUMBER, encoding},
+    nonce,
+};
 use mongodb::{
     Collection,
-    bson::{Document, doc, from_bson, to_bson},
+    bson::{Bson, Document, doc, from_bson, from_slice, to_bson, to_vec},
     error::{ErrorKind, WriteFailure},
 };
 
+const LIMITS: Limits = Limits::MONGODB;
 pub struct Mongo(pub Collection<Document>);
 fn id(k: &Key) -> String {
     format!("{}#{}", k.partition(), k.id())
@@ -17,6 +22,49 @@ fn failure(e: mongodb::error::Error) -> Error {
         _ => Error::storage(e),
     }
 }
+/// With `arbitrary_precision`, serde_json writes a number as a struct. BSON gets a plain number.
+fn plain(b: &mut Bson) {
+    match b {
+        Bson::Array(a) => a.iter_mut().for_each(plain),
+        Bson::Document(d) => {
+            let number = d.get_str(NUMBER).ok().and_then(|n| {
+                // Other builds parse -0 as a float.
+                let integer = n.parse().ok().filter(|_| n != "-0").map(Bson::Int64);
+                integer.or_else(|| n.parse().ok().map(Bson::Double))
+            });
+            match number {
+                Some(n) => *b = n,
+                None => d.iter_mut().for_each(|(_, v)| plain(v)),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The entity as nested BSON. The adapter checks the size, because the limit counts the whole
+/// document.
+#[derive(Clone, Copy, Debug)]
+pub struct BsonValue;
+impl Marshaler for BsonValue {
+    type Stored = Bson;
+    fn marshal<T: Entity>(&self, t: &T) -> Result<Bson> {
+        LIMITS.walk(t)?;
+        let mut payload = to_bson(t).map_err(encoding)?;
+        plain(&mut payload);
+        // The driver reads names like `$oid` from the bytes, so the proof has to start there too.
+        let bytes = to_vec(&doc! {"payload":&payload}).map_err(encoding)?;
+        let read = || {
+            let mut row = from_slice::<Document>(&bytes)?;
+            from_bson(row.remove("payload").unwrap_or(Bson::Null))
+        };
+        LIMITS.prove(t, &serde_json::to_string(t).map_err(encoding)?, read)?;
+        Ok(payload)
+    }
+    fn unmarshal<T: Entity>(&self, stored: Bson) -> Result<T> {
+        from_bson(stored).map_err(Error::storage)
+    }
+}
+
 impl<T: Entity> Backend<T> for Mongo {
     type Version = String;
     async fn read(&self, k: &Key) -> Result<Option<(T, String)>> {
@@ -30,11 +78,12 @@ impl<T: Entity> Backend<T> for Mongo {
         };
         let data = row.remove("payload").ok_or(Error::Corrupt)?;
         let v = row.get_str("rev").map_err(|_| Error::Corrupt)?.to_owned();
-        Ok(Some((from_bson(data).map_err(Error::storage)?, v)))
+        Ok(Some((BsonValue.unmarshal(data)?, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
         let rev = nonce();
-        let row = doc! {"_id":id(k),"payload":to_bson(t).map_err(Error::storage)?,"rev":&rev};
+        let row = doc! {"_id":id(k),"payload":BsonValue.marshal(t)?,"rev":&rev};
+        LIMITS.fits(to_vec(&row).map_err(encoding)?.len())?;
         if let Some(v) = expected {
             let r = self
                 .0

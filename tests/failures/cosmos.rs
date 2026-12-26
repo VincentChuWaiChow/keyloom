@@ -411,6 +411,8 @@ async fn refused_write_is_a_storage_error() -> Result<()> {
     let repo = account.repo(PATIENT).await;
     for refusal in [
         Refused(400, ""),
+        // The number that the SDK gives an error of its own encoder.
+        Refused(400, "x-ms-substatus: 20021"),
         Refused(401, ""),
         Refused(403, ""),
         Refused(404, "x-ms-substatus: 1002"),
@@ -532,7 +534,10 @@ async fn value_that_cannot_be_encoded_is_not_sent() {
     let account = Account::default();
     let repo = Repository::new(Cosmos(account.repo(PATIENT).await.backend().0.clone()));
     let result = repo.create(&Unencodable::new()).await;
-    assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::Unstorable { .. })),
+        "{result:?}"
+    );
     assert!(account.state().paths.is_empty());
 }
 

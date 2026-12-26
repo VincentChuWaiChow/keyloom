@@ -133,6 +133,25 @@ These runs cover KL-13, the version that `Backend::write` returns, and how the F
 
 Not tested: any managed service, a Cosmos DB partition split, merge or migration, and how long managed Firestore takes to abort a commit.
 
+## Marshalling
+
+26 December 2026 · Rust 1.100.1 · Linux x86-64 · the images pinned in [compose.yaml](compose.yaml) and [compose.floci.yaml](compose.floci.yaml)
+
+These runs cover KL-14 and what KL-02 and KL-06 say about keys and values.
+
+| Check | Result |
+|---|---|
+| `bash scripts/test-local.sh`, all six databases | 19 contract tests, the 61 tests under [Failure semantics](#failure-semantics) and 17 tests in `tests/values/` passed, none ignored. |
+| The table of difficult values in `tests/values/` | 170 to 172 rows, on every database, with Cosmos DB in text form and in the default binary form. Each row states whether the value is refused, and with which path, or what it reads back as. Every accepted record is replaced unchanged after the read. |
+| Key length on Oracle NoSQL | 64 bytes are accepted and 65 refused with the default limits. A longer key works with a higher limit, and such a record can be read and deleted with the default limits. |
+| Both GitHub workflows, run on this machine | Every step passed, with each adapter alone, with all of them and with Floci. |
+| Random records, read by commit `79eb756` and by this version, without a database | About a million per kind of build, with and without `serde_json/arbitrary_precision`. The new version read every record that the old one could read, apart from the exceptions in the design. The programs are not in the repository. |
+| Common types from serde_with, chrono, uuid, rust_decimal, indexmap and others | About 160 types, each alone and inside other types. No value that read back equal was refused, apart from the [newly refused values](.kiro/specs/entity-mapping/design.md#newly-refused-values) in the design. |
+
+The independent reviews found defects that the table did not show at first, such as a field that got lost without an error and a crafted text that took 44 seconds to compare. Each has a test or was measured again. In a copy, 37 mistakes were then planted one at a time in the code that compares the original with the decoded entity, and the tests noticed every one.
+
+Not tested: any managed service. The size of a record and the length of an Oracle key come from the documentation of the providers, and Community Edition does not enforce the key limit.
+
 ## How to interpret the evidence
 
 The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. On 18 December the source modules under `src/` matched the input byte for byte. They have moved and changed since. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.
@@ -148,13 +167,13 @@ Use the versions above or document replacements. Start disposable services on lo
 | DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws:: dynamodb::` |
 | MongoDB | Standalone on 27018 | `mongo` |
 | Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos` |
-| Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `gcp::firestore` |
-| Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `gcp::bigtable` |
+| Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `firestore::` |
+| Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `bigtable::` |
 | Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle` |
 
 ```sh
 cargo test --locked --all-features
-cargo test --locked --all-features --test contract --test failures -- --ignored --nocapture --skip cosmos
+cargo test --locked --all-features --test contract --test failures --test values -- --ignored --nocapture --skip cosmos
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 

@@ -303,7 +303,10 @@ async fn value_that_cannot_be_encoded_is_not_sent() -> Result<()> {
     let (addr, log) = server(false, vec![]);
     let db = connect(addr, "", "matches").await;
     let result = db.write(&sample().key()?, &Huge(u64::MAX), None).await;
-    assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::Unstorable { .. })),
+        "{result:?}"
+    );
     assert!(log.lock().unwrap().is_empty());
     Ok(())
 }

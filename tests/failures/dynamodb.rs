@@ -345,7 +345,10 @@ async fn value_that_cannot_be_encoded_is_not_sent() -> Result<()> {
     let (db, value) = (Dynamo::new(client, "matches"), Unencodable::new());
     for expected in [None, Some(&"r1".to_owned())] {
         let result = db.write(&value.key()?, &value, expected).await;
-        assert!(matches!(result, Err(Error::Json(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(Error::Unstorable { .. })),
+            "{result:?}"
+        );
     }
     assert_eq!(table.lock().unwrap().requests, 0);
     Ok(())

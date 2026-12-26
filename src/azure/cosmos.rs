@@ -1,5 +1,8 @@
 //! Cosmos DB for NoSQL, with a single string partition key at /pk.
-use crate::{Backend, Entity, Error, Key, Result};
+use crate::{
+    Backend, Entity, Error, Key, Limits, Result,
+    marshal::{from_cosmos, from_parsed, whole},
+};
 use azure_core::http::{Etag, StatusCode};
 use azure_data_cosmos::{
     CosmosError,
@@ -8,7 +11,9 @@ use azure_data_cosmos::{
     options::{ItemWriteOptions, Precondition},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+const LIMITS: Limits = Limits::COSMOS;
 pub struct Cosmos(pub ContainerClient);
 #[derive(Serialize, Deserialize)]
 struct Row<T> {
@@ -16,6 +21,8 @@ struct Row<T> {
     id: String,
     payload: T,
 }
+/// The bytes of `{"pk":"","id":"","payload":}`.
+const ENVELOPE: usize = 28;
 /// The SDK puts the id into a URL path, which drops `.` and `..`. The request would then miss the
 /// item, and with `..` a delete would remove the container. `~` cannot occur in a key.
 fn item_id(k: &Key) -> String {
@@ -31,6 +38,8 @@ fn version(headers: &ResponseHeaders) -> Option<Etag> {
 fn guard(v: &Etag) -> ItemWriteOptions {
     ItemWriteOptions::default().with_precondition(Precondition::IfMatch(v.clone()))
 }
+/// The sub-status that the SDK gives an error of its own encoder, before it sends anything.
+const NOT_ENCODED: u16 = 20021;
 /// The driver repeats a write after a lost response, a timeout or a server error. If the earlier
 /// attempt committed, the repeat is rejected because of the caller's own write.
 ///
@@ -49,6 +58,9 @@ fn earlier_attempts_were_refused(err: &CosmosError) -> bool {
 }
 fn failure(err: CosmosError) -> Error {
     let status = err.status();
+    if !err.is_from_wire() && status.sub_status().map(|s| s.value()) == Some(NOT_ENCODED) {
+        return whole("the SDK of Cosmos DB cannot encode it");
+    }
     // `is_not_found` excludes sub-statuses such as 1003, which report a missing container.
     let rejected = status.is_conflict() || status.is_precondition_failed() || status.is_not_found();
     if rejected && earlier_attempts_were_refused(&err) {
@@ -71,11 +83,17 @@ impl<T: Entity> Backend<T> for Cosmos {
             Err(e) => return Err(Error::storage(e)),
         };
         let v = version(r.headers()).ok_or(Error::Corrupt)?;
-        let row = r.into_model::<Row<T>>().map_err(Error::storage)?;
-        Ok(Some((row.payload, v)))
+        let row = r.into_model::<Row<Value>>().map_err(Error::storage)?;
+        let value = from_parsed(row.payload).map_err(Error::storage)?;
+        Ok(Some((value, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Etag>) -> Result<Etag> {
         let id = item_id(k);
+        // The SDK encodes the row itself, by default to a binary form. So the text only proves that
+        // the value can be stored, and its length stands for the size that Cosmos DB counts.
+        let text = LIMITS.text(t)?;
+        LIMITS.fits(text.len() + k.partition().len() + id.len() + ENVELOPE)?;
+        LIMITS.prove(t, &text, || from_cosmos(&text))?;
         let data = Row {
             pk: k.partition().into(),
             id: id.clone(),
