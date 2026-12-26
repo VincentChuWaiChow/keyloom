@@ -415,7 +415,7 @@ impl Service for MongoDb {
                 && !name.starts_with('.')
                 && !name.starts_with("system.")
                 && !name.contains(".system."),
-            "no $ or NUL, no . at the start, no system. part, and at most 253 bytes",
+            "1 to 253 bytes without $ or NUL, no . at the start, and no system. part",
         )
     }
 }

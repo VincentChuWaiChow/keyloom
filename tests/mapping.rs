@@ -101,6 +101,9 @@ fn each_service_has_the_name_rule_of_its_provider() {
             "a\tb",
             "\na",
             "a\r",
+            "a\u{1}b",
+            "a\u{7f}b",
+            "a\u{85}b",
         ],
     );
     check::<gcp::FirestoreNative>(
@@ -213,9 +216,14 @@ async fn a_bad_name_is_refused_when_the_entity_is_opened() -> Result<()> {
     let message = refused(spaced.repository_here::<OnReporting>().await);
     assert!(message.starts_with("aws/reporting does not accept"));
     spaced.repository::<OnMemory>().await?;
+    let trailing = memory(TableNames::affixed("", " "));
+    let message = "azure/cosmos-nosql does not accept the table name \"shared \": \
+                   1 to 255 characters without / \\ ? # or control characters, \
+                   not . or .., and no space at the end";
+    assert_eq!(refused(trailing.table_name::<OnCosmos>()), message);
     let hidden = memory(TableNames::affixed(".", ""));
     let message = "mongodb does not accept the table name \".shared\": \
-                   no $ or NUL, no . at the start, no system. part, and at most 253 bytes";
+                   1 to 253 bytes without $ or NUL, no . at the start, and no system. part";
     assert_eq!(refused(hidden.table_name::<OnMongo>()), message);
 
     // A connection of its own has the same rules, and the message names it.
@@ -298,12 +306,20 @@ async fn one_name_is_one_table_in_memory() -> Result<()> {
     assert!(matches!(first.replace(&row).await, Err(Error::Conflict)));
     // One physical name is one table, also where the declared names differ.
     let names = TableNames::as_declared().exact::<OnDynamo>("one");
-    let merged = memory(names.exact::<Match>("one"));
-    let dynamo = merged.repository_here::<OnDynamo>().await?;
-    dynamo.create(&one).await?;
-    let matches = merged.repository_here::<Match>().await?;
-    let read = matches.get(&one.key()?).await.map(|row| row.is_some());
-    assert!(matches!(read, Err(Error::Json(_))), "{read:?}");
+    let names = names.exact::<Match>("one");
+    let named = Database::<Second>::new(MemoryTables::default(), names.clone());
+    let merged = memory(names);
+    macro_rules! shares_the_table {
+        ($db:expr) => {
+            let dynamo = $db.repository_here::<OnDynamo>().await?;
+            dynamo.create(&one).await?;
+            let matches = $db.repository_here::<Match>().await?;
+            let read = matches.get(&one.key()?).await.map(|row| row.is_some());
+            assert!(matches!(read, Err(Error::Json(_))), "{read:?}");
+        };
+    }
+    shares_the_table!(merged);
+    shares_the_table!(named);
     // Another name, and another `MemoryTables`, are other tables.
     assert!(
         db.repository_here::<Match>()

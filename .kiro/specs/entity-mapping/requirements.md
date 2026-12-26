@@ -115,7 +115,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 2. THE Host SHALL state the naming when it builds a database. There SHALL be no silent default.
 3. WHEN two entities share a declared table, THE exact name SHALL apply to both.
 4. IF a physical table name breaks the naming rule of the service, THEN THE Database SHALL return a local refusal that contains the name, the service and the rule.
-5. THE naming rule of each service SHALL follow the documentation of its provider, with a link in the source.
+5. THE naming rule of each service SHALL follow the documentation of its provider, with a link in the source. It SHALL also refuse a name that the server always refuses, or that the SDK would send as another name.
 
 ### Requirement 5: Find production mistakes in local tests
 

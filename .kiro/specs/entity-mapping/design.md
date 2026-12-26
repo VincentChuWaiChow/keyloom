@@ -243,7 +243,7 @@ let matches: Repository<Match> = aws.repository().await?;   // table staging_tou
 // The same entity on another database.
 let copy = mongo.repository_here::<Match>().await?;
 
-// A second AWS account. An entity that declares it does not open on the first one.
+// A second AWS account. Through `repository`, an entity that declares it does not open on the first one.
 pub enum Reporting {}
 impl NamedConnection for Reporting {
     const ID: &'static str = "aws/reporting";
@@ -269,14 +269,14 @@ Keyloom does not offer this as a registry. A registry needs either a closed list
 
 ### Services
 
-| Marker | `ID` | Connection | Table rule, from the provider's documentation |
+| Marker | `ID` | Connection | Table rule, from the provider's documentation, its server or its SDK |
 |---|---|---|---|
 | `aws::DynamoDb` | `aws/dynamodb` | `Client` | 3 to 255 of letters, digits, `_`, `-`, `.` |
 | `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` or control characters, not `.` or `..`, no space at the end |
 | `gcp::FirestoreNative` | `gcp/firestore` | `FirestoreDatabase` | 1 to 1500 bytes without `/`, and not `.`, `..` or `__x__` |
 | `gcp::CloudBigtable` | `gcp/bigtable` | `BigtableInstance` | 1 to 50 of letters, digits, `_`, `-`, `.`, not starting with `-` or `.` |
 | `oracle::NosqlDatabase` | `oracle/nosql` | `OracleConnection` | A letter, then up to 255 letters, digits or `_` |
-| `MongoDb` | `mongodb` | `mongodb::Database` | No `$` or NUL, no `.` at the start, no `system.` part, 255 bytes together with the database name. MongoDB allows only 235 for a sharded collection, which is left to the server. |
+| `MongoDb` | `mongodb` | `mongodb::Database` | Not empty, no `$` or NUL, no `.` at the start, no `system.` part, 255 bytes together with the database name. MongoDB allows only 235 for a sharded collection, which is left to the server. |
 | `Memory` | `memory` | `MemoryTables` | The rule of the service that the entity declares. An entity that declares `Memory` itself needs a name that is not empty, and gets `Limits::TEXT`. |
 
 A name that starts with a letter, holds only letters, digits and `_`, and is 3 to 50 bytes long including the prefix works on all of them. Oracle ignores case and keeps a few reserved words, so do not use names that differ only in case.

@@ -216,6 +216,19 @@ async fn mongo_contract() -> Result<()> {
         );
         assert_eq!(opened(&name).await, Err(message));
     }
+    assert!(
+        opened(".a")
+            .await
+            .unwrap_err()
+            .contains("no . at the start")
+    );
+    // In bytes, 20 for the database and 1 for the dot.
+    let other = client.database(&"ü".repeat(10));
+    for (bytes, fits) in [(234, true), (235, false)] {
+        let names = TableNames::as_declared().exact::<Match>("x".repeat(bytes));
+        let other = Database::<TencentDb>::new(other.clone(), names);
+        assert_eq!(other.table_name::<Match>().is_ok(), fits, "{bytes}");
+    }
     outcome
 }
 

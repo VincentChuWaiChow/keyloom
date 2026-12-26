@@ -197,7 +197,7 @@ A service without its Cargo feature, or a client of another service, does not co
 | `gcp::FirestoreNative` | `gcp/firestore` | `FirestoreDatabase` | 1 to 1500 bytes without `/`, and not `.`, `..` or `__x__` |
 | `gcp::CloudBigtable` | `gcp/bigtable` | `BigtableInstance` | 1 to 50 of letters, digits, `_`, `-`, `.`, not starting with `-` or `.` |
 | `oracle::NosqlDatabase` | `oracle/nosql` | `OracleConnection` | A letter, then up to 255 letters, digits or `_` |
-| `MongoDb` | `mongodb` | `mongodb::Database` | No `$` or NUL, no `.` at the start, no `system.` part, at most 255 bytes together with the database name |
+| `MongoDb` | `mongodb` | `mongodb::Database` | Not empty, no `$` or NUL, no `.` at the start, no `system.` part, at most 255 bytes together with the database name |
 | `Memory` | `memory` | `MemoryTables` | The rule of the service that the entity declares |
 
 Letters are ASCII letters where a rule names them. A name that starts with a letter, has only letters, digits and `_`, and is 3 to 50 bytes long works everywhere. Oracle ignores case, so do not let two names differ only in case. The service still decides about reserved words and other limits, such as 235 bytes for a sharded MongoDB collection.
