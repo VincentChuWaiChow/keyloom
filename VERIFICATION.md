@@ -170,6 +170,26 @@ Independent reviews planted about 200 mistakes in copies of the code, one at a t
 
 Not tested: any managed service. The other naming rules come from the documentation of the providers.
 
+## Typed attributes on DynamoDB
+
+26 December 2026 · Rust 1.100.1 · Linux x86-64 · the images pinned in [compose.yaml](compose.yaml) and [compose.floci.yaml](compose.floci.yaml)
+
+These runs cover the typed attributes of KL-14.
+
+| Check | Result |
+|---|---|
+| `bash scripts/test-local.sh`, all six databases | 21 contract tests, 63 failure tests and 24 tests in `tests/values/` passed, none ignored. DynamoDB runs the shared contract and the table of difficult values with both forms, and reads the rows of one form through the other marker. |
+| Both GitHub workflows, run on this machine | Every step passed, with each adapter alone, with all of them and with Floci. |
+| All tests of a build with `dynamodb` and `serde_json/arbitrary_precision`, on DynamoDB Local | Passed, none ignored. |
+| The commit that only reads the new form, alone | Formatting, Clippy and the tests that need no database passed. |
+| About 4,000 random records of difficult shapes on DynamoDB Local, in a build with `dynamodb` and `mongo` | Each could be read several times with the same result, and replaced. |
+
+An independent review found one real defect. The SDK hands out the entries of a map in random order, and the MongoDB driver makes `serde_json` keep that order. In a build with both, some records could be read only sometimes. The entries are now sorted first, and a test notices if they are not.
+
+The reviews also planted about 130 mistakes in copies of the code, one at a time. The tests missed some of them at first, and each of those that matter has a test now.
+
+Not tested: the managed DynamoDB. AWS describes the size of a number only as approximate, so the count of KL-14 is confirmed for DynamoDB Local 3.3.2 only.
+
 ## How to interpret the evidence
 
 The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. On 18 December the source modules under `src/` matched the input byte for byte. They have moved and changed since. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.
