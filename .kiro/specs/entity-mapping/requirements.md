@@ -152,7 +152,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 1. WHEN a Marshaler has encoded a record, it SHALL decode the result before the write is sent.
 2. IF that decoding fails, THEN THE Marshaler SHALL return a local refusal.
 3. IF the decoded entity has another key than the original, THEN THE Marshaler SHALL return a local refusal.
-4. IF the decoded entity could not be written again, or would write something else, THEN THE Marshaler SHALL return a local refusal.
+4. IF the decoded entity could not be written again, or would write something else, THEN THE Marshaler SHALL return a local refusal. The [design](design.md#marshalling) lists the differences that do not count.
 
 ### Requirement 8: Give the same result in every build
 

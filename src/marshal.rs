@@ -7,7 +7,7 @@ use serde::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fmt::{self, Write},
     sync::LazyLock,
 };
@@ -128,10 +128,13 @@ impl Limits {
 
 /// A refusal that concerns no single field.
 pub(crate) fn whole(reason: impl fmt::Display) -> Error {
-    Error::Unstorable {
-        path: "the record".into(),
-        reason: reason.to_string(),
+    at(String::new(), reason.to_string())
+}
+fn at(mut path: String, reason: String) -> Error {
+    if path.is_empty() {
+        path = "the record".into();
     }
+    Error::Unstorable { path, reason }
 }
 impl Limits {
     pub(crate) fn fits(&self, bytes: usize) -> Result<()> {
@@ -155,15 +158,8 @@ impl Limits {
             path: String::new(),
             level: 0,
         };
-        value.serialize(&mut check).map_err(|Refusal(reason)| {
-            if check.path.is_empty() {
-                return whole(reason);
-            }
-            Error::Unstorable {
-                path: check.path,
-                reason,
-            }
-        })
+        let checked = value.serialize(&mut check);
+        checked.map_err(|Refusal(reason)| at(check.path, reason))
     }
 }
 
@@ -190,10 +186,8 @@ impl Limits {
         let bytes = key.partition().len() + key.id().len();
         if bytes > self.key_bytes {
             let max = self.key_bytes;
-            return Err(Error::Unstorable {
-                path: "the key".into(),
-                reason: format!("it takes {bytes} bytes, more than {max}"),
-            });
+            let reason = format!("it takes {bytes} bytes, more than {max}");
+            return Err(at("the key".into(), reason));
         }
         let decoded = read().map_err(|e| {
             // Errors are often logged, and most messages of Serde quote a value. These two do not.
@@ -212,10 +206,10 @@ impl Limits {
         }
         // Two flattened maps both take every entry, and then no longer pass as they are.
         self.walk(&decoded).map_err(|e| match e {
-            Error::Unstorable { path, reason } => Error::Unstorable {
+            Error::Unstorable { path, reason } => at(
                 path,
-                reason: format!("it would be read back as a value that is refused: {reason}"),
-            },
+                format!("it would be read back as a value that is refused: {reason}"),
+            ),
             e => e,
         })?;
         // `Entity` does not require `PartialEq`, but what both write can be compared.
@@ -231,73 +225,112 @@ impl Limits {
             }
             Ok::<Value, Error>(value)
         };
-        let (before, after) = (parse(text)?, parse(&again)?);
-        let mut path = String::new();
+        let after = parse(&again)?;
+        let mut diff = Diff::default();
+        let lost = diff.changed(&parse(text)?, &after);
+        let mut paths = if lost { [diff.path].into() } else { diff.moved };
         // A type that encrypts with a random nonce never writes the same text twice.
-        if !changed(&before, &after, &mut path) || encode(value)? != text {
+        if paths.is_empty() || encode(value)? != text {
             return Ok(());
         }
-        // A `HashMap` or `HashSet` that is stored as one text has another order after each read. Two
-        // entries have only two orders, so one more read does not show it reliably.
-        for t in (0..16).flat_map(|_| read()) {
-            let next = encode(&t)?;
-            if next != again && changed(&after, &parse(&next)?, &mut String::new()) {
+        // The order in a `HashMap` that is stored as one text changes with each read. Two entries
+        // have only two orders, so one more read does not show it reliably.
+        let reads = if lost { 0 } else { 32 };
+        for t in (0..reads).flat_map(|_| read()) {
+            let mut next = Diff::default();
+            next.changed(&after, &parse(&encode(&t)?)?);
+            paths.retain(|path| !next.moved.contains(path));
+            if paths.is_empty() {
                 return Ok(());
             }
         }
-        Err(Error::Unstorable {
-            path,
-            reason: "it would be read back as another value".into(),
-        })
+        let reason = "it would be read back as another value";
+        Err(at(paths.pop_first().unwrap_or_default(), reason.into()))
     }
 }
-/// Whether the second value lost or changed something. `path` then leads to the first such part.
-fn changed(a: &Value, b: &Value, path: &mut String) -> bool {
-    if a == b {
-        return false;
-    }
-    let back = path.len();
-    match (a, b) {
-        (Value::Object(a), Value::Object(b)) => {
-            a.iter().any(|(name, a)| {
-                path.truncate(back);
-                push(path, name);
-                b.get(name).is_none_or(|b| changed(a, b, path))
-            }) || b.iter().any(|(name, b)| {
-                path.truncate(back);
-                push(path, name);
-                // A flattened `Option` that was `None` comes back with empty fields.
-                !b.is_null() && !a.contains_key(name)
-            })
+
+/// What the decoded entity writes in another way.
+#[derive(Default)]
+struct Diff {
+    /// Leads to the first part that was lost or changed.
+    path: String,
+    /// The texts that have the same bytes in another order.
+    moved: BTreeSet<String>,
+}
+impl Diff {
+    fn changed(&mut self, a: &Value, b: &Value) -> bool {
+        if a == b {
+            return false;
         }
-        _ if normal(a) == normal(b) => false,
-        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
-            a.iter().zip(b).enumerate().any(|(i, (a, b))| {
-                path.truncate(back);
-                let _ = write!(path, "[{i}]");
-                changed(a, b, path)
-            })
+        let back = self.path.len();
+        match (a, b) {
+            (Value::Object(a), Value::Object(b)) => {
+                a.iter().any(|(name, a)| {
+                    self.path.truncate(back);
+                    push(&mut self.path, name);
+                    b.get(name).is_none_or(|b| self.changed(a, b))
+                }) || b.iter().any(|(name, b)| {
+                    self.path.truncate(back);
+                    push(&mut self.path, name);
+                    // A flattened `Option` that was `None` comes back with empty fields.
+                    !b.is_null() && !a.contains_key(name)
+                })
+            }
+            (Value::String(a), Value::String(b)) => {
+                let sorted = |text: &str| {
+                    let mut bytes = text.as_bytes().to_vec();
+                    bytes.sort_unstable();
+                    bytes
+                };
+                let moved = sorted(a) == sorted(b);
+                if moved {
+                    self.moved.insert(self.path.clone());
+                }
+                !moved
+            }
+            _ if same(a, b) => false,
+            (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+                a.iter().zip(b).enumerate().any(|(i, (a, b))| {
+                    self.path.truncate(back);
+                    let _ = write!(self.path, "[{i}]");
+                    self.changed(a, b)
+                })
+            }
+            _ => true,
         }
-        _ => true,
     }
+}
+/// Whether two values differ only in the notation of numbers, the order of lists and new nulls.
+fn same(a: &Value, b: &Value) -> bool {
+    let (mut before, mut after) = (0, 0);
+    normal(a, &mut before) == normal(b, &mut after) && before <= after
 }
 /// The value as text, without the notation of a number and the order of a list. A `HashSet` has none.
-fn normal(v: &Value) -> String {
-    let sorted = |mut parts: Vec<String>| {
-        parts.sort_unstable();
-        parts.join(",")
-    };
+/// The fields that are null are only counted.
+fn normal(v: &Value, nulls: &mut usize) -> String {
+    let mut parts = Vec::new();
     match v {
-        Value::Array(a) => format!("[{}]", sorted(a.iter().map(normal).collect())),
+        Value::Array(a) => {
+            parts.extend(a.iter().map(|v| normal(v, nulls)));
+            parts.sort_unstable();
+            format!("[{}]", parts.join(","))
+        }
         Value::Object(o) => {
-            let entry = |(name, v): (&String, _)| format!("{name:?}:{}", normal(v));
-            format!("{{{}}}", sorted(o.iter().map(entry).collect()))
+            for (name, v) in o {
+                if v.is_null() {
+                    *nulls += 1;
+                } else {
+                    parts.push(format!("{name:?}:{}", normal(v, nulls)));
+                }
+            }
+            parts.sort_unstable();
+            format!("{{{}}}", parts.join(","))
         }
         Value::Number(n) => {
             // JSON has the shortest digits of a float. An integer with these digits can be another
-            // number.
+            // number. No integer type goes beyond 2^128.
             let whole = as_float(n).and_then(|f| f.as_f64());
-            let whole = whole.filter(|f| f.fract() == 0.0);
+            let whole = whole.filter(|f| f.fract() == 0.0 && f.abs() < u128::MAX as f64);
             let text = whole.map_or_else(|| n.to_string(), |f| format!("{f:.0}"));
             let (digits, exponent) = digits(&text);
             let minus = text.starts_with('-') && !digits.is_empty();

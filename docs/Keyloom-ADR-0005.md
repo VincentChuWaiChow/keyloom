@@ -16,7 +16,7 @@ Keyloom used to send whatever Serde produced. Tests with difficult values on the
 
 **A record is proven by decoding it.** Before each write, the adapter decodes what it has encoded, compares the key and checks the decoded entity again. A list of rules cannot know the `Serialize` and `Deserialize` of every application. Decoding finds a skipped field without a default, or a type that does not accept what it wrote.
 
-**Both entities must write the same JSON.** The decoded entity is encoded once more, and the two texts are compared without the notation of numbers and the order of lists. This finds a field that got lost on the way, for example in a field with `skip_deserializing`, or in an untagged enum whose first variant hides a longer one. It does not need `PartialEq`.
+**Both entities must write the same JSON.** The decoded entity is encoded once more, and the two texts are compared without the notation of numbers, the order of lists and additional nulls. This finds a field that got lost on the way, for example in a field with `skip_deserializing`, or in an untagged enum whose first variant hides a longer one. It does not need `PartialEq`.
 
 The check in front is still needed. JSON text writes `Some(NaN)` and `None` in the same way, so the comparison cannot tell them apart.
 

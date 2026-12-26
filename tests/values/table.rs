@@ -7,7 +7,9 @@ use serde::{Deserializer, Serializer, de, ser};
 use serde_json::value::RawValue;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    hash::Hash,
     result::Result,
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 const SAME: [Expect<'static>; 3] = [Same; 3];
@@ -76,6 +78,7 @@ async fn floats<S: Store>(run: &mut Run<S>) {
         enum Number { I(i64), F(f64) }
         #[serde(untagged)]
         enum FloatFirst { F(f64), I(i64) }
+        enum Renamed { #[serde(rename = "a name")] One { f: f64 } }
     }
     let nan = [None, Some(f64::NAN)].into();
     let nan = Group {
@@ -83,6 +86,7 @@ async fn floats<S: Store>(run: &mut Run<S>) {
         scores: nan,
     };
     let (v, item) = (No("v"), No("v.scores[1]"));
+    let name = No(r#"v["a name"].f"#);
     // serde_json writes this f32 as 1.5e14 and an f64 as 150000000000000.0.
     let long = 1.5e14f32;
     // Cosmos DB returns 1.0 as 1. Only `arbitrary_precision` lets a type like this read it.
@@ -90,6 +94,7 @@ async fn floats<S: Store>(run: &mut Run<S>) {
     let whole = Reads("F(1.152921504606847e18)");
     rows! { run:
         "Some(NaN)" => nan, [item, item, Same];
+        "NaN in a renamed variant" => Renamed::One { f: f64::NAN }, [name, name, Same];
         "an infinite f32" => f32::NEG_INFINITY, [v, v, Same];
         "-0.0" => -0.0f64, [Same, Reads("0.0"), Same];
         "f64" => [f64::MAX, f64::MIN_POSITIVE, 5e-324, 3.9285714285714293, 1.0], SAME;
@@ -383,9 +388,18 @@ impl<'de> Deserialize<'de> for Inner {
             .map_err(de::Error::custom)
     }
 }
+fn reversed<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(d)?.chars().rev().collect())
+}
+/// A default that is another one each time, such as a random id or the current time.
+fn counter() -> String {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    format!("id-{}", COUNT.fetch_add(1, Ordering::Relaxed))
+}
 #[derive(Serialize, Deserialize)]
-struct Set(HashSet<[u8; 2]>);
-impl Debug for Set {
+#[serde(bound(deserialize = "T: Deserialize<'de> + Eq + Hash"))]
+struct Set<T>(HashSet<T>);
+impl<T: Debug + Ord> Debug for Set<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         self.0.iter().collect::<BTreeSet<_>>().fmt(f)
     }
@@ -399,7 +413,10 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         #[serde(tag = "t")]
         enum Tagged { Wide { n: u128 }, Keys { m: BTreeMap<u8, u8> } }
         struct Default { #[serde(skip)] #[allow(dead_code)] n: u8 }
-        struct Unread { #[serde(skip_deserializing)] admin: bool, set: Set }
+        struct Unread { #[serde(skip_deserializing)] admin: bool, set: Set<u8> }
+        struct NewDefault { a: Inner, #[serde(skip_deserializing, default = "counter")] id: String }
+        struct Reversed { a: Inner, #[serde(deserialize_with = "reversed")] s: String }
+        struct Any { #[serde(default, skip_serializing_if = "Option::is_none")] any: Option<Value> }
         #[serde(untagged)]
         enum Short { A { a: u8 }, B { a: u8, b: u8 } }
         struct Lower { #[serde(deserialize_with = "lower")] name: String }
@@ -414,8 +431,11 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         }
         struct Profile { nick: Option<String>, bio: Option<String> }
         struct User { #[serde(flatten)] profile: Option<Profile> }
+        #[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[serde(untagged)]
+        enum Reason { Known { n: u8, why: Option<u8> }, Unknown { n: u8 } }
         struct Pair { x: u8, y: u8 }
-        struct Nested { set: Set, inner: Option<Box<Nested>> }
+        struct Nested { set: Set<u8>, inner: Option<Box<Nested>> }
         struct Optional { #[serde(flatten)] pair: Option<Pair>, #[serde(flatten)] rest: Map<u8> }
         struct Alias {
             #[serde(alias = "old", default, skip_serializing_if = "Option::is_none")]
@@ -442,11 +462,18 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
     let bytes = std::ffi::CString::new([1, 255]).unwrap();
     let keys = Tagged::Keys { m: [(1, 2)].into() };
     let raw = |s: &str| RawValue::from_string(s.into()).unwrap();
-    let set = || Set((1..9).map(|n| [n, 0]).collect());
+    let set = || Set((1..9).collect());
+    let unknown = Set((1..9).map(|n| Reason::Unknown { n }).collect());
+    let known: BTreeSet<_> = (1..9).map(|n| Reason::Known { n, why: None }).collect();
+    let known = format!("{known:?}");
+    let pairs: Vec<_> = (0..50).map(|_| Inner::new(2)).collect();
     let sets = (0..40).fold(None, |inner, _| {
         let (set, inner) = (set(), inner.map(Box::new));
         Some(Nested { set, inner })
     });
+    let null = || Any {
+        any: Some(Value::Null),
+    };
     let alias = || Alias {
         new: None,
         rest: map("old", 5),
@@ -465,6 +492,11 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "a field that is never read" => Unread { admin: true, set: set() }, [No("v.admin"); 3];
         "a default that comes back for None" => One { a: 1, n: None }, [No("v.n"); 3];
         "a list that is read shorter" => Unique { list: vec![1, 2, 2] }, [No("v.list"); 3];
+        // The order in `a` changes with each read. That does not excuse the field beside it.
+        "a default that is always another" => NewDefault { a: Inner::new(9), id: text("7") }, [No("v.id"); 3];
+        "a text that is read in reverse" => Reversed { a: Inner::new(9), s: text("01/02") }, [No("v.s"); 3];
+        "a null that is left out later" => null(), [No("v.any"); 3];
+        "such a null in a list" => [null()], [No("v[0].any"); 3];
         "a text that is read as None" => NotBlank { s: Some(text("")) }, [No("v.s"); 3];
         "a number that loses its sign" => Positive { n: -5 }, [No("v.n"); 3];
         "a number that is read tenfold" => Tenfold { n: 5 }, [No("v.n"); 3];
@@ -476,7 +508,10 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "a flattened None with optional fields" => User { profile: None }, [empty; 3];
         // These read back in another order.
         "a set" => set(), SAME;
-        "maps as text" => [Inner::new(2), Inner::new(20)], SAME;
+        "a map as text" => Inner::new(20), SAME;
+        "maps of two entries as text" => pairs, SAME;
+        // Every element gets a null.
+        "a set behind a longer variant" => unknown, [Reads(&known); 3];
         "sets at 40 levels" => sets, SAME;
         // Serde cannot read these two through the buffer behind a tagged type.
         "a u128 in a tagged enum" => Tagged::Wide { n: 5 }, [RECORD, RECORD, No("v.n")];
@@ -508,6 +543,12 @@ fn borrowed<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 types! {
     struct SkippedKey { #[serde(skip_serializing, default = "other")] id: String }
     struct EmptyKey { #[serde(skip_serializing, default)] id: String }
+    struct Plain(#[serde(deserialize_with = "lower")] String);
+}
+impl Entity for Plain {
+    fn key(&self) -> keyloom::Result<Key> {
+        Key::new("P", "plain")
+    }
 }
 fn other() -> String {
     text("other")
@@ -550,6 +591,10 @@ async fn unreadable<S: Store>(run: &mut Run<S>) {
         &["the record"],
     )
     .await;
+    // An entity without fields has no path.
+    let plain = Plain(text("Hunter2"));
+    run.entity("a text as the entity", plain, RECORD, &["the record"])
+        .await;
     let s = text("a");
     let borrowed = row("borrowed", Borrowed { s });
     run.entity("a borrowed text", borrowed, S::NOT_FROM_BSON, &[])
