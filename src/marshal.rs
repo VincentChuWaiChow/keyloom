@@ -452,6 +452,34 @@ pub(crate) fn from_parsed<T: DeserializeOwned>(mut value: Value) -> serde_json::
     }
     T::deserialize(&value)
 }
+/// The number as DynamoDB can return it, without the point of 1.0 and the sign of -0.0. A whole `f64`
+/// gets its exact value, because JSON has only its shortest digits, and those can be another integer.
+/// An `f32` cannot be told apart here, so its shortest digits count.
+#[cfg(feature = "dynamodb")]
+fn decimal(n: &serde_json::Number) -> Option<serde_json::Number> {
+    if let Some(i) = n.as_i64() {
+        return Some(i.into());
+    }
+    if let Some(i) = n.as_u64() {
+        return Some(i.into());
+    }
+    let f = n.as_f64()?;
+    match f {
+        _ if f.fract() != 0.0 => serde_json::Number::from_f64(f),
+        ..0.0 if f >= i64::MIN as f64 => Some((f as i64).into()),
+        0.0.. if f < u64::MAX as f64 => Some((f as u64).into()),
+        _ => serde_json::Number::from_f64(f),
+    }
+}
+/// Decodes typed attributes that were turned into JSON.
+#[cfg(feature = "dynamodb")]
+pub(crate) fn from_typed<T: DeserializeOwned>(mut value: Value) -> serde_json::Result<T> {
+    // The SDK returns the entries of a map in a random order, and `serde_json/preserve_order` would
+    // keep it. Some types can only be read in one order.
+    value.sort_all_objects();
+    each_number(&mut value, &decimal);
+    T::deserialize(&value)
+}
 /// Decodes the text in the form in which Cosmos DB returns it.
 pub(crate) fn from_cosmos<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
     let mut value = serde_json::from_str(text)?;

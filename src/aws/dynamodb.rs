@@ -2,7 +2,7 @@
 use crate::{
     Backend, Connect, Entity, Error, Key, Limits, Mapped, Result, Service,
     aws::DynamoDb,
-    marshal::{JsonText, Marshaler},
+    marshal::{JsonText, Marshaler, from_typed},
     nonce,
 };
 use aws_sdk_dynamodb::{
@@ -19,6 +19,7 @@ use aws_sdk_dynamodb::{
     },
     types::AttributeValue as Av,
 };
+use serde_json::Value;
 use std::{
     collections::HashMap,
     sync::{
@@ -54,6 +55,23 @@ fn text<'a>(data: &'a Item, name: &str) -> Result<&'a str> {
 fn size(item: &Item) -> usize {
     let value = |a: &Av| a.as_s().map_or(0, String::len);
     item.iter().map(|(name, a)| name.len() + value(a)).sum()
+}
+/// Keyloom writes no sets and no bytes. A `replace` would turn them into lists, so they are not read.
+fn from_attribute(a: Av) -> Result<Value> {
+    Ok(match a {
+        Av::Null(_) => Value::Null,
+        Av::Bool(b) => Value::Bool(b),
+        Av::N(n) => Value::Number(n.parse().map_err(|_| Error::Corrupt)?),
+        Av::S(s) => Value::String(s),
+        Av::L(a) => a.into_iter().map(from_attribute).collect::<Result<_>>()?,
+        Av::M(o) => {
+            let entries = o
+                .into_iter()
+                .map(|(name, a)| Ok((name, from_attribute(a)?)));
+            Value::Object(entries.collect::<Result<_>>()?)
+        }
+        _ => return Err(Error::Corrupt),
+    })
 }
 pub fn base_key(data: &Item) -> Result<Key> {
     Key::new(text(data, "pk")?, text(data, "id")?)
@@ -144,10 +162,12 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
             return Ok(None);
         };
         let rev = text(&data, "rev")?.to_owned();
-        let Some(Av::S(payload)) = data.remove("payload") else {
-            return Err(Error::Corrupt);
+        let value = match data.remove("payload") {
+            Some(Av::S(text)) => JsonText(LIMITS).unmarshal(text)?,
+            Some(map @ Av::M(_)) => from_typed(from_attribute(map)?)?,
+            _ => return Err(Error::Corrupt),
         };
-        Ok(Some((JsonText(LIMITS).unmarshal(payload)?, rev)))
+        Ok(Some((value, rev)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
         let rev = nonce();
