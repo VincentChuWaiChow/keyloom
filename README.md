@@ -142,6 +142,75 @@ fn fits_every_database() -> Result<()> {
 
 This does not cover the index attributes of DynamoDB. [KL-14](docs/Keyloom-Specification.md#3-storage-and-failure-semantics) has the rules and the exceptions.
 
+### Map an entity to a table and a provider
+
+An entity can state its table, its cloud provider and the provider's service in one place, like `$table` and `$connection` in Eloquent. This is optional. The declaration needs no Cargo feature, so a crate that holds only entities stays free of cloud SDKs.
+
+```rust
+use keyloom::{Mapped, aws};
+
+impl Mapped for Match {
+    const TABLE: &'static str = "matches";
+    type Service = aws::DynamoDb;
+}
+```
+
+The other services are `azure::CosmosNoSql`, `gcp::FirestoreNative`, `gcp::CloudBigtable`, `oracle::NosqlDatabase`, `MongoDb` and `Memory`. The application builds the client and says how this environment names its tables.
+
+```rust
+use keyloom::{Database, MongoDb, Repository, TableNames, aws, mongo::Mongo};
+
+async fn open(client: aws_sdk_dynamodb::Client, other: mongodb::Database) -> Result<()> {
+    let names = || TableNames::affixed("staging_", "");
+    let aws = Database::<aws::DynamoDb>::new(client, names());
+    let matches: Repository<Match> = aws.repository().await?; // table staging_matches
+
+    // The same entity on another database. The declared service is a default, not a lock.
+    let mongo = Database::<MongoDb>::new(other, names());
+    let copy: Repository<Match, Mongo> = mongo.repository_here().await?;
+    Ok(())
+}
+```
+
+`mongo.repository::<Match>()` does not compile, because `Match` declares DynamoDB. A client of another service, or a service without its feature, does not compile either. A table name that the service does not accept returns `Error::InvalidTable`.
+
+To choose the database when the program starts, write the counterpart of Laravel's `config/database.php`. `DynRepository` is one type for every service.
+
+```rust
+use keyloom::{DynRepository, Memory, Service};
+
+struct Connections {
+    aws: Database<aws::DynamoDb>,
+    mongo: Database<MongoDb>,
+    memory: Database<Memory>,
+}
+impl Connections {
+    /// `choice` comes from the configuration. Without one, the entity decides.
+    async fn open<T: Mapped>(&self, choice: Option<&str>) -> Result<DynRepository<T>> {
+        match choice.unwrap_or(<T::Service as Service>::ID) {
+            aws::DynamoDb::ID => self.aws.repository_dyn().await, // "aws/dynamodb"
+            MongoDb::ID => self.mongo.repository_dyn().await,     // "mongodb"
+            Memory::ID => self.memory.repository_dyn().await,     // "memory"
+            other => panic!("{other} is not configured"),
+        }
+    }
+}
+```
+
+For a second connection to one service, such as another AWS account, declare a type of your own. An entity with `type Service = Reporting` opens only on a `Database<Reporting>`.
+
+```rust
+use keyloom::NamedConnection;
+
+enum Reporting {}
+impl NamedConnection for Reporting {
+    const ID: &'static str = "aws/reporting";
+    type Service = aws::DynamoDb;
+}
+```
+
+In a unit test, `Database::<Memory>::new(Default::default(), names)` applies the table rule and the limits of the service that the entity declares. [KL-15](docs/Keyloom-Specification.md#3-storage-and-failure-semantics) has the rules for table names and the limits of the mapping.
+
 ## Select a backend
 
 Adapters are grouped by cloud provider, then by database. Enable the feature for one database, or a provider feature (`aws`, `azure`, `gcp`, `oracle`) for all of its databases. A provider feature grows when an adapter is added, so prefer the database feature in an application.
@@ -173,6 +242,8 @@ use keyloom::{Limits, oracle::nosql::OracleNosql};
 let cloud = OracleNosql::new(handle, "Matches");
 let own_server = OracleNosql::new(own_handle, "Matches").with_limits(Limits::TEXT);
 ```
+
+`OracleConnection`, the connection for a `Database`, has the same method.
 
 [examples/verify_managed.rs](examples/verify_managed.rs) builds the clients for both Google databases. Use the same `gcloud-sdk` (0.34) or `bigtable_rs` (0.5) version as Keyloom, because the constructors take their types.
 
@@ -220,6 +291,8 @@ let db = Dynamo::new(client, "Matches").with_projection(move |m| index.project(m
 let repo = Repository::<Match, _>::new(db);
 let requests = index.requests(repo.backend(), &game.group)?;
 ```
+
+A mapped entity can declare its projection once in `Mapped::index_attributes`. Every repository from a `Database` then writes it, as `examples/tournament/model.rs` does for the synthetic layout. The other services ignore it.
 
 The projection copies the fields needed by the GSI into top-level attributes in the same conditional write. If existing items only have a JSON payload, adding a native GSI still requires materializing those fields. The GSI is eventually consistent. Use base keys from results to fetch current state when required. A fresh base read cannot recover a match missing from a lagging index.
 

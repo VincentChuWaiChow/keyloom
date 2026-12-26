@@ -1,6 +1,7 @@
 //! Firestore in Native mode. Use one collection per entity type and exempt it from indexing.
 use crate::{
-    Backend, Entity, Error, Key, Limits, Result,
+    Backend, Connect, Entity, Error, Key, Mapped, Result, Service,
+    gcp::FirestoreNative,
     marshal::{JsonText, Marshaler},
     nonce,
 };
@@ -25,8 +26,7 @@ const MAX_RESPONSE: usize = 32 << 20;
 /// create that succeeded as a conflict.
 pub type Client = GoogleApi<FirestoreClient<GoogleAuthMiddleware>>;
 
-/// The largest document depends on the edition, so the service checks the size.
-const CODEC: JsonText = JsonText(Limits::TEXT);
+const CODEC: JsonText = JsonText(FirestoreNative::LIMITS);
 pub struct Firestore {
     client: Client,
     database: String,
@@ -178,4 +178,24 @@ impl<T: Entity> Backend<T> for Firestore {
 fn stored_document_name() {
     let k = Key::new("M-1042", "MATCH").unwrap();
     assert_eq!(document_id(&k), "cbc26dc4#M-1042#MATCH");
+}
+
+/// One Firestore database, for [`crate::Database`].
+pub struct FirestoreDatabase {
+    client: Client,
+    database: String,
+}
+impl FirestoreDatabase {
+    /// `database` is the full name, `projects/{project}/databases/{database}`.
+    pub fn new(client: Client, database: impl Into<String>) -> Self {
+        let database = database.into();
+        Self { client, database }
+    }
+}
+impl Connect for FirestoreNative {
+    type Connection = FirestoreDatabase;
+    type Adapter<T: Mapped> = Firestore;
+    async fn open<T: Mapped>(db: &FirestoreDatabase, table: &str) -> Result<Firestore> {
+        Ok(Firestore::new(db.client.clone(), &db.database, table))
+    }
 }

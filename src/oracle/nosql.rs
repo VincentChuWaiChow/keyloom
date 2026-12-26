@@ -1,16 +1,14 @@
 //! Oracle NoSQL Database. The table uses PRIMARY KEY (SHARD(pk), id).
 use crate::{
-    Backend, Entity, Error, Key, Limits, Result,
+    Backend, Connect, Entity, Error, Key, Limits, Mapped, Result, Service,
     marshal::{JsonText, Marshaler},
+    oracle::NosqlDatabase,
 };
 use oracle_nosql_rust_sdk::{
     DeleteRequest, GetRequest, Handle, PutRequest, Version,
     types::{Consistency, MapValue},
 };
 
-/// The cloud service limits the primary key. The size of a row depends on the server.
-/// <https://docs.oracle.com/en/cloud/paas/nosql-cloud/dtddt/oracle-nosql-database-cloud-service-limits.html>
-const CLOUD: Limits = Limits::TEXT.with_max_key_bytes(64);
 pub struct OracleNosql {
     handle: Handle,
     table: String,
@@ -23,7 +21,7 @@ impl OracleNosql {
         Self {
             handle,
             table: table.into(),
-            codec: JsonText(CLOUD),
+            codec: JsonText(NosqlDatabase::LIMITS),
         }
     }
     /// [`Limits::TEXT`] fits a server of your own, which has no such limit. If Oracle raised yours,
@@ -79,5 +77,28 @@ impl<T: Entity> Backend<T> for OracleNosql {
             .await
             .map_err(Error::storage)?;
         result.success().then_some(()).ok_or(Error::Conflict)
+    }
+}
+
+/// A handle for [`crate::Database`], with the limits of the cloud service.
+pub struct OracleConnection {
+    handle: Handle,
+    limits: Limits,
+}
+impl OracleConnection {
+    pub fn new(handle: Handle) -> Self {
+        let limits = NosqlDatabase::LIMITS;
+        Self { handle, limits }
+    }
+    /// See [`OracleNosql::with_limits`].
+    pub fn with_limits(self, limits: Limits) -> Self {
+        Self { limits, ..self }
+    }
+}
+impl Connect for NosqlDatabase {
+    type Connection = OracleConnection;
+    type Adapter<T: Mapped> = OracleNosql;
+    async fn open<T: Mapped>(c: &OracleConnection, table: &str) -> Result<OracleNosql> {
+        Ok(OracleNosql::new(c.handle.clone(), table).with_limits(c.limits))
     }
 }

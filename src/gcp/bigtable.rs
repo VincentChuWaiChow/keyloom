@@ -3,7 +3,8 @@
 //! Conditional writes need an app profile with single-cluster routing and single-row
 //! transactions. Send every read and write of a table to the same cluster.
 use crate::{
-    Backend, Entity, Error, Key, Limits, Result,
+    Backend, Connect, Entity, Error, Key, Mapped, Result, Service,
+    gcp::CloudBigtable,
     marshal::{JsonText, Marshaler},
     nonce,
 };
@@ -27,8 +28,7 @@ const REV: &[u8] = b"rev";
 /// A cell can hold 100 MB. The client's default of 4 MB would accept writes it cannot read back.
 const MAX_RESPONSE: usize = 128 << 20;
 
-/// One cell: <https://docs.cloud.google.com/bigtable/quotas#limits-data-size>
-const CODEC: JsonText = JsonText(Limits::TEXT.with_max_bytes(100 << 20));
+const CODEC: JsonText = JsonText(CloudBigtable::LIMITS);
 pub struct Bigtable {
     client: BigTable,
     table: String,
@@ -210,4 +210,33 @@ impl<T: Entity> Backend<T> for Bigtable {
 fn stored_row_key() {
     let k = Key::new("M-1042", "MATCH").unwrap();
     assert_eq!(row_key(&k), b"M-1042#MATCH");
+}
+
+/// One Bigtable instance, one column family and one app profile, for [`crate::Database`]. Entities
+/// that share a table but not the family need one `Database` per family.
+pub struct BigtableInstance {
+    client: BigTable,
+    family: String,
+    app_profile: String,
+}
+impl BigtableInstance {
+    pub fn new(
+        client: BigTable,
+        family: impl Into<String>,
+        app_profile: impl Into<String>,
+    ) -> Self {
+        Self {
+            client,
+            family: family.into(),
+            app_profile: app_profile.into(),
+        }
+    }
+}
+impl Connect for CloudBigtable {
+    type Connection = BigtableInstance;
+    type Adapter<T: Mapped> = Bigtable;
+    async fn open<T: Mapped>(i: &BigtableInstance, table: &str) -> Result<Bigtable> {
+        let client = i.client.clone();
+        Ok(Bigtable::new(client, table, &i.family, &i.app_profile))
+    }
 }

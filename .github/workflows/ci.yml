@@ -45,6 +45,13 @@ jobs:
       - run: cargo test --locked
       - name: Tournament example matches routing-results.txt
         run: cargo run --locked --example tournament | diff routing-results.txt -
+      # The example declares DynamoDB for an entity and was built without a feature above.
+      - name: No cloud SDK without a feature
+        run: |
+          optional=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].dependencies[] | select(.optional) | .name')
+          test -n "$optional"
+          tree=$(cargo tree --locked --edges normal --prefix none | cut -d ' ' -f 1)
+          if grep -Fx "$optional" <<< "$tree"; then exit 1; fi
 
   all-features:
     name: All-features tests

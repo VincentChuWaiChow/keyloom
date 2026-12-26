@@ -3,20 +3,29 @@
 
 use marshal::{JsonText, Marshaler};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{collections::HashMap, future::Future, marker::PhantomData, sync::Mutex};
+use std::{
+    collections::HashMap,
+    future::Future,
+    marker::PhantomData,
+    sync::{Arc, Mutex},
+};
 
 pub mod aws;
 pub mod azure;
+mod dynamic;
 pub mod gcp;
 pub mod keys;
+pub mod mapping;
 pub mod marshal;
 #[cfg(feature = "mongo")]
 pub mod mongo;
 pub mod oracle;
 
+pub use dynamic::{DynBackend, DynRepository, DynVersion};
+pub use mapping::{Connect, Database, Mapped, NamedConnection, Service, TableNames};
 pub use marshal::Limits;
 
-pub type Result<T> = std::result::Result<T, Error>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -30,10 +39,20 @@ pub enum Error {
     NotFound,
     #[error("conditional operation rejected")]
     Conflict,
+    /// Only a [`DynRepository`] returns this. Two connections to one service have the same adapter,
+    /// so a snapshot that crosses between them is a `Conflict`.
+    #[error("the snapshot came from another adapter")]
+    ForeignSnapshot,
     #[error("missing or malformed persisted metadata")]
     Corrupt,
     #[error("JSON encoding or decoding failed")]
     Json(#[from] serde_json::Error),
+    #[error("{service} does not accept the table name {name:?}: {rule}")]
+    InvalidTable {
+        name: String,
+        service: &'static str,
+        rule: &'static str,
+    },
     /// The database could not give this entity back unchanged, so the write was not sent. `path`
     /// names the field, or it is `the record` or `the key`. The text holds no field value, but it
     /// can hold a map key.
@@ -139,7 +158,9 @@ fn verify_key<T: Entity>(key: &Key, value: &T) -> Result<()> {
     }
 }
 
-pub struct Repository<T, B> {
+/// `Repository<T>` is `T` on the service that it declares, see [`Mapped`]. `Repository<T, B>` names
+/// the adapter and needs no declaration.
+pub struct Repository<T, B = <<T as Mapped>::Service as Connect>::Adapter<T>> {
     backend: B,
     marker: PhantomData<fn() -> T>,
 }
@@ -331,21 +352,37 @@ fn nonce() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+type Rows = Arc<Mutex<HashMap<Key, (String, String)>>>;
 /// Reference implementation for local tests. One instance per entity collection. It stores JSON
-/// text of any size. To learn whether the databases hold an entity too, call [`Limits::check`].
-#[derive(Default)]
-pub struct Memory(Mutex<HashMap<Key, (String, String)>>);
-const CODEC: JsonText = JsonText(Limits::TEXT);
+/// text of any size. A [`Database`] opens it with the rules of the service that the entity declares.
+/// To learn whether every database holds an entity, call [`Limits::check`].
+pub struct Memory {
+    rows: Rows,
+    codec: JsonText,
+}
+impl Default for Memory {
+    fn default() -> Self {
+        Self {
+            rows: Rows::default(),
+            codec: JsonText(Limits::TEXT),
+        }
+    }
+}
 impl<T: Entity> Backend<T> for Memory {
     type Version = String;
     async fn read(&self, k: &Key) -> Result<Option<(T, String)>> {
-        let row = self.0.lock().map_err(|_| Error::Corrupt)?.get(k).cloned();
-        row.map(|(body, v)| Ok((CODEC.unmarshal(body)?, v)))
+        let row = self
+            .rows
+            .lock()
+            .map_err(|_| Error::Corrupt)?
+            .get(k)
+            .cloned();
+        row.map(|(body, v)| Ok((self.codec.unmarshal(body)?, v)))
             .transpose()
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
-        let body = CODEC.marshal(t)?;
-        let mut rows = self.0.lock().map_err(|_| Error::Corrupt)?;
+        let body = self.codec.marshal(t)?;
+        let mut rows = self.rows.lock().map_err(|_| Error::Corrupt)?;
         if rows.get(k).map(|r| &r.1) != expected {
             return Err(Error::Conflict);
         }
@@ -354,11 +391,29 @@ impl<T: Entity> Backend<T> for Memory {
         Ok(rev)
     }
     async fn remove(&self, k: &Key, v: &String) -> Result<()> {
-        let mut rows = self.0.lock().map_err(|_| Error::Corrupt)?;
+        let mut rows = self.rows.lock().map_err(|_| Error::Corrupt)?;
         if rows.get(k).map(|r| &r.1) != Some(v) {
             return Err(Error::Conflict);
         }
         rows.remove(k);
         Ok(())
+    }
+}
+
+/// Marks an entity as living in MongoDB. Several providers offer the protocol, so it sits outside
+/// them. Declare a [`NamedConnection`] for each.
+pub enum MongoDb {}
+impl Service for MongoDb {
+    const ID: &'static str = "mongodb";
+    const LIMITS: Limits = Limits::MONGODB;
+    // https://www.mongodb.com/docs/manual/reference/limits/
+    fn check_table(name: &str) -> Result<(), &'static str> {
+        mapping::rule(
+            (1..=253).contains(&name.len())
+                && !name.contains(['$', '\0'])
+                && !name.starts_with("system.")
+                && !name.contains(".system."),
+            "no $ or NUL, no system. part, and at most 255 bytes with the database name",
+        )
     }
 }

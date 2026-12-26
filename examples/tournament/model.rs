@@ -1,5 +1,5 @@
 use keyloom::{
-    Entity, Key, Result,
+    Entity, Key, Mapped, Result, aws,
     keys::{Shards, composite},
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,16 @@ impl Entity for Match {
         Key::new(&self.match_id, "MATCH")
     }
 }
+impl Mapped for Match {
+    const TABLE: &'static str = "matches";
+    type Service = aws::DynamoDb;
+    /// The synthetic layout with one shard.
+    fn index_attributes(&self) -> Result<Fields> {
+        let layout = Layout::Synthetic;
+        let shards = Shards::new(1)?;
+        Index { layout, shards }.project(self)
+    }
+}
 pub fn sample() -> Match {
     Match {
         match_id: "M-1042".into(),
@@ -36,7 +46,7 @@ pub fn sample() -> Match {
     }
 }
 
-pub type Fields = Vec<(&'static str, String)>;
+pub use keyloom::mapping::Attributes as Fields;
 #[derive(Clone, Copy)]
 pub enum Layout {
     Synthetic,

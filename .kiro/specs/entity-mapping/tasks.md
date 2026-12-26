@@ -36,7 +36,7 @@ Three pull requests. Marshalling comes first, because it stops new records from 
     - Replace every accepted record unchanged after the read
     - **Properties 1, 2, 6 and 8**
     - _Requirements: 5.3, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 7.2, 7.3, 7.4_
-  - [x] 3.2 Run the same table on every local database, with one adapter in the build and with all of them. On Cosmos DB, run it with the text form and with the default binary form. Add it to `scripts/test-local.sh` and to the Docker workflow
+  - [x] 3.2 Run the same table on every local database, with one adapter in the build and with all of them. On Cosmos DB, run it with the text form and with the default binary form. It is part of the contract test of each database, so `scripts/test-local.sh` and the Docker workflow run it
     - **Property 4**
     - _Requirements: 8.1, 8.2, 8.3_
   - [x] 3.3 Change the tests for a value that cannot be encoded, one per adapter in `tests/failures/`, to expect `Unstorable`
@@ -61,44 +61,44 @@ Three pull requests. Marshalling comes first, because it stops new records from 
 
 ### Pull request 2: mapping
 
-- [ ] 6. Add the declaration in `src/mapping.rs`
-  - [ ] 6.1 Add `Service`, `Mapped` and `Error::InvalidTable`, and the marker types with their table rules and limits. The markers need no Cargo feature. Move `Attributes` here and export it again from `aws::dynamodb`
+- [x] 6. Add the declaration in `src/mapping.rs`
+  - [x] 6.1 Add `Service`, `Mapped` and `Error::InvalidTable`, and the marker types with their table rules and limits. The markers need no Cargo feature. Move `Attributes` here and export it again from `aws::dynamodb`
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 4.4, 4.5_
-  - [ ] 6.2 Add `TableNames` without a default
+  - [x] 6.2 Add `TableNames` without a default
     - _Requirements: 4.1, 4.2, 4.3_
-  - [ ] 6.3 Add `Connect`, `Database` with `repository`, `repository_here` and `table_name`, the connection types, and the default adapter of `Repository<T>`
+  - [x] 6.3 Add `Connect`, `Database` with `repository`, `repository_here` and `table_name`, the connection types, and the default adapter of `Repository<T>`
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.6, 3.1, 3.2_
-  - [ ] 6.4 Add `NamedConnection`. Its blanket implementation changes the message for a missing Cargo feature, so check that the message still names the service
+  - [x] 6.4 Add `NamedConnection`. Its blanket implementation changes the message for a missing Cargo feature, so check that the message still names the service
     - _Requirements: 2.3, 3.5, 3.6_
 
-- [ ] 7. Connect the adapters
-  - [ ] 7.1 Implement `Connect` for the six services. Cosmos DB looks up the container, and DynamoDB writes the index attributes
+- [x] 7. Connect the adapters
+  - [x] 7.1 Implement `Connect` for the six services. Cosmos DB looks up the container, and DynamoDB writes the index attributes
     - _Requirements: 2.1, 2.5, 10.1, 10.2, 10.3_
-  - [ ] 7.2 Implement `Connect` for `Memory` with named tables, the rules of the declared service and those of JSON text
+  - [x] 7.2 Implement `Connect` for `Memory` with named tables, the rules of the declared service and those of JSON text
     - _Requirements: 5.1, 5.2, 9.4_
 
-- [ ] 8. Add `src/dynamic.rs` with `DynBackend`, `DynVersion`, `DynRepository`, `Error::ForeignSnapshot` and `Database::repository_dyn`
+- [x] 8. Add `src/dynamic.rs` with `DynBackend`, `DynVersion`, `DynRepository`, `Error::ForeignSnapshot` and `Database::repository_dyn`
   - _Requirements: 3.3, 3.4_
 
-- [ ] 9. Test the mapping
-  - [ ] 9.1 Test names, prefixes, the rule of each service and the in-memory store in `tests/mapping.rs`
+- [x] 9. Test the mapping
+  - [x] 9.1 Test names, prefixes, the rule of each service and the in-memory store in `tests/mapping.rs`
     - Include an entity that declares MongoDB and holds a NaN, one that declares Oracle NoSQL and has a key of 65 bytes, and two entities with one table and different services
     - Pass a snapshot from one adapter to a `DynRepository` on another
     - **Property 5**
     - _Requirements: 3.4, 4.1, 4.3, 4.4, 5.1, 5.2, 9.4_
-  - [ ] 9.2 Run `local_contract` for one entity through `Database` on every local database and in memory, typed and through `DynRepository`. Add it to `scripts/test-local.sh` and to the Docker workflow
+  - [x] 9.2 Run `local_contract` for one entity through `Database` on every local database and in memory, typed and through `DynRepository`. It is part of the contract test of each database, so `scripts/test-local.sh` and the Docker workflow run it
     - Open an entity on a Cosmos DB container that does not exist, and an entity that declares a named connection
     - _Requirements: 2.1, 2.5, 3.1, 3.2, 3.3, 3.5_
-  - [ ] 9.3 Show that a record stays in its DynamoDB index after a `replace`
+  - [x] 9.3 Show that a record stays in its DynamoDB index after a `replace`
     - _Requirements: 10.2_
-  - [ ] 9.4 Add `compile_fail` documentation tests for another service, another client, a pair that does not exist, a missing table, a named connection and, in the default build, a missing feature
+  - [x] 9.4 Add `compile_fail` documentation tests for another service, another client, a pair that does not exist, a missing table, a named connection and, in the default build, a missing feature
     - _Requirements: 1.2, 1.3, 2.2, 2.3, 2.4, 3.6_
-  - [ ] 9.5 Define a service with limits of its own and an adapter in the test, outside `src/`, and run the shared contract on it
+  - [x] 9.5 Define a service with limits of its own and an adapter in the test, outside `src/`, and run the shared contract on it
     - _Requirements: 12.1, 12.2_
-  - [ ] 9.6 Check in CI that a crate with a mapped entity and no feature compiles without any cloud SDK in its dependency tree
+  - [x] 9.6 Check in CI that a crate with a mapped entity and no feature compiles without any cloud SDK in its dependency tree
     - _Requirements: 1.4_
 
-- [ ] 10. Update the documents for the mapping: KL-01 (markers, `Mapped`, `Database`), KL-03, KL-04, KL-06 (`InvalidTable`, `ForeignSnapshot`), KL-10, the table names in the ownership table, the new KL-15 with its row in the acceptance table, "adding a backend", the decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
+- [x] 10. Update the documents for the mapping: KL-01 (markers, `Mapped`, `Database`), KL-03, KL-04, KL-06 (`InvalidTable`, `ForeignSnapshot`), KL-10, the table names in the ownership table, the new KL-15 with its row in the acceptance table, "adding a backend", the decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
   - _Requirements: 2.5, 10.3, 11.6_
 
 - [ ] 11. Checkpoint: review and open pull request 2, with the same runs as task 5

@@ -538,11 +538,11 @@ KL-13 and ADR-0004 belong to Eloquent-style methods. If KL-14 or KL-15 is taken 
 | Oracle key length | Keys of 64 and 65 bytes with the default limits, with a higher limit and without one. Reading and deleting a longer key. | `tests/contract.rs`, and `tests/mapping.rs` in memory |
 | Old and new records | Records written by the previous version are read by the new one, and the reverse. Random records of many shapes are read by both versions without a database, in both kinds of build. Checks Property 7. | Once, before the merge. The first part runs on every local database. |
 | Mapping | Names, prefixes, exact names, the rule of each service, the in-memory store with the rules of the declared service. A snapshot from another adapter. Checks Property 5. | `tests/mapping.rs`, new |
-| One entity everywhere | The shared contract through `Database` for one entity on all six databases and in memory, typed and through `DynRepository`. It uses `local_contract`, which also runs eight clients at once. | `tests/mapping.rs` with all features |
+| One entity everywhere | The shared contract through `Database` for one entity on all six databases and in memory, typed and through `DynRepository`. It uses `local_contract`, which also runs eight clients at once. | `tests/contract.rs`, in the contract test of each database, and `tests/mapping.rs` in memory |
 | Another database | A service, its limits and its adapter, defined in the test and not in `src/`, pass the shared contract. | `tests/mapping.rs` |
-| Missing container | Opening an entity on a Cosmos DB container that does not exist returns `Storage`. | `tests/mapping.rs` |
-| Index attributes | A record stays in the DynamoDB index after a `replace` through `Database`. | `tests/mapping.rs` |
-| Rules at compile time | `compile_fail` documentation tests: another service, another client, a pair that does not exist, a missing table. | `src/mapping.rs` |
+| Missing container | Opening an entity on a Cosmos DB container that does not exist returns `Storage`. | `tests/contract.rs` |
+| Index attributes | A record stays in the DynamoDB index after a `replace` through `Database`. | `tests/contract.rs` |
+| Rules at compile time | `compile_fail` documentation tests: another service, another client, a pair that does not exist, a missing table, a named connection, a missing feature. Each has a twin that compiles. | `src/mapping.rs` |
 
 A missing feature cannot be shown with `compile_fail` in the build with all features. The default build shows it.
 
