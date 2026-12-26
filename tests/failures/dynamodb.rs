@@ -172,6 +172,7 @@ async fn lost_answer_to_a_committed_write_is_not_a_conflict() {
         vec![Fault::Cut],
         vec![Fault::Internal],
         vec![Fault::Lost, Fault::Throttled],
+        vec![Fault::Throttled, Fault::Lost],
     ] {
         for operation in MUTATIONS {
             let before = (operation != "create").then(|| stored("r1"));

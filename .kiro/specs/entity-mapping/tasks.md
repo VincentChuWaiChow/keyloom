@@ -27,7 +27,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
     - _Requirements: 6.1, 6.3, 6.4, 6.6, 8.1_
   - [ ] 2.3 Add the BSON form in `mongo.rs`: plain numbers in every build, and the decoding step from bytes, because the driver changes some names only there
     - _Requirements: 6.1, 6.4, 6.6, 8.1_
-  - [ ] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it in `examples/verify_managed.rs` with the default limits, and in `tests/contract.rs` with `Limits::TEXT`. That test reads the field `handle` today, so it has to keep a handle of its own
+  - [ ] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it in `examples/verify_managed.rs` with the default limits, and in `tests/contract.rs` with `Limits::TEXT`. That test and `tests/failures/oracle.rs` use the fields today, so they have to keep a handle of their own
     - _Requirements: 9.1, 9.2, 9.3_
 
 - [ ] 3. Test the values
@@ -39,7 +39,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
   - [ ] 3.2 Run the same table on every local database, with one adapter in the build and with all of them. On Cosmos DB, run it with the text form and with the default binary form. Add it to `scripts/test-local.sh` and to the Docker workflow
     - **Property 4**
     - _Requirements: 8.1, 8.2, 8.3_
-  - [ ] 3.3 Change `value_that_cannot_be_encoded_is_not_sent` in `tests/failures/cosmos.rs` to expect `Unstorable`, and add the same test to `tests/failures/dynamodb.rs`
+  - [ ] 3.3 Change the tests for a value that cannot be encoded, one per adapter in `tests/failures/`, to expect `Unstorable`
     - **Property 3**
     - _Requirements: 6.2, 6.7_
   - [ ] 3.4 Write records with the previous version on every local database and read them with the new one, then the other way round. This is a one-time check

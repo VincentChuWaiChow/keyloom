@@ -264,6 +264,16 @@ mod firestore {
             for other in others {
                 cases.push((vec![status("10"), other], "Err(Conflict", 2));
             }
+            // Another writer wins before the commit is sent again.
+            let sent_again = |code, then| vec![status("10"), held.clone(), status(code), then];
+            if operation == "create" {
+                cases.push((sent_again("6", stored(1)), "Err(Conflict", 3));
+            } else {
+                for code in ["5", "9"] {
+                    cases.push((sent_again(code, stored(2)), "Err(Conflict", 4));
+                    cases.push((sent_again(code, stored(1)), "Err(Storage", 4));
+                }
+            }
             for (mut replies, expected, count) in cases {
                 let case = format!("{operation}, {replies:?}");
                 replies.push(answer(committed(Some(V2))));
