@@ -7,8 +7,10 @@ use serde::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::{self, Write},
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     sync::LazyLock,
 };
 
@@ -225,27 +227,37 @@ impl Limits {
             }
             Ok::<Value, Error>(value)
         };
-        let after = parse(&again)?;
+        let (before, after) = (parse(text)?, parse(&again)?);
         let mut diff = Diff::default();
-        let lost = diff.changed(&parse(text)?, &after);
-        let mut paths = if lost { [diff.path].into() } else { diff.moved };
+        let mut lost = diff.lost(&before, &after);
+        let path = std::mem::take(&mut diff.path);
+        if lost {
+            // Parts that differ only in fields that are null can have paired with the wrong one.
+            diff.by_place = true;
+            lost = diff.lost(&before, &after);
+        }
+        let mut fixed = texts(&after, &diff.moved);
+        let first = texts(&before, &diff.moved);
+        fixed.retain(|place, texts| first.get(place) != Some(texts));
         // A type that encrypts with a random nonce never writes the same text twice.
-        if paths.is_empty() || encode(value)? != text {
+        if !lost && fixed.is_empty() || encode(value)? != text {
             return Ok(());
         }
         // The order in a `HashMap` that is stored as one text changes with each read. Two entries
         // have only two orders, so one more read does not show it reliably.
         let reads = if lost { 0 } else { 32 };
         for t in (0..reads).flat_map(|_| read()) {
-            let mut next = Diff::default();
-            next.changed(&after, &parse(&encode(&t)?)?);
-            paths.retain(|path| !next.moved.contains(path));
-            if paths.is_empty() {
+            let next = parse(&encode(&t)?)?;
+            let next = texts(&next, &diff.moved);
+            fixed.retain(|place, texts| next.get(place) == Some(texts));
+            if fixed.is_empty() {
                 return Ok(());
             }
         }
+        let text = fixed.pop_first().filter(|_| !lost);
+        let text = text.and_then(|((_, bytes), _)| diff.moved.remove(&bytes));
         let reason = "it would be read back as another value";
-        Err(at(paths.pop_first().unwrap_or_default(), reason.into()))
+        Err(at(text.unwrap_or(path), reason.into()))
     }
 }
 
@@ -254,11 +266,17 @@ impl Limits {
 struct Diff {
     /// Leads to the first part that was lost or changed.
     path: String,
-    /// The texts that have the same bytes in another order.
-    moved: BTreeSet<String>,
+    /// The bytes of the texts that have them in another order, and where the first one is.
+    moved: BTreeMap<Vec<u8>, String>,
+    /// Compares the parts of every list in their order.
+    by_place: bool,
+    hashes: HashMap<*const Value, PartHash>,
 }
+/// A hash without what does not count: the notation of numbers, the order of lists and texts, and
+/// the fields that are null. Then the number of these fields, and the hash with them.
+type PartHash = (u64, usize, u64);
 impl Diff {
-    fn changed(&mut self, a: &Value, b: &Value) -> bool {
+    fn lost(&mut self, a: &Value, b: &Value) -> bool {
         if a == b {
             return false;
         }
@@ -268,7 +286,7 @@ impl Diff {
                 a.iter().any(|(name, a)| {
                     self.path.truncate(back);
                     push(&mut self.path, name);
-                    b.get(name).is_none_or(|b| self.changed(a, b))
+                    b.get(name).is_none_or(|b| self.lost(a, b))
                 }) || b.iter().any(|(name, b)| {
                     self.path.truncate(back);
                     push(&mut self.path, name);
@@ -276,68 +294,117 @@ impl Diff {
                     !b.is_null() && !a.contains_key(name)
                 })
             }
-            (Value::String(a), Value::String(b)) => {
-                let sorted = |text: &str| {
-                    let mut bytes = text.as_bytes().to_vec();
-                    bytes.sort_unstable();
-                    bytes
-                };
-                let moved = sorted(a) == sorted(b);
+            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                let mut order: Vec<_> = (0..x.len()).collect();
+                let mut other = order.clone();
+                // A `HashSet` has no order, so its parts pair by what they hold. Nothing pairs with a
+                // part that was lost. Then the position leads to it.
+                if !self.by_place && self.hash(a).0 == self.hash(b).0 {
+                    order.sort_by_cached_key(|&i| self.hash(&x[i]));
+                    other.sort_by_cached_key(|&i| self.hash(&y[i]));
+                }
+                order.into_iter().zip(other).any(|(i, j)| {
+                    self.path.truncate(back);
+                    let _ = write!(self.path, "[{i}]");
+                    self.lost(&x[i], &y[j])
+                })
+            }
+            (Value::String(x), Value::String(y)) => {
+                let bytes = sorted(x);
+                let moved = bytes == sorted(y);
                 if moved {
-                    self.moved.insert(self.path.clone());
+                    let path = || self.path.clone();
+                    self.moved.entry(bytes).or_insert_with(path);
                 }
                 !moved
             }
-            _ if same(a, b) => false,
-            (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
-                a.iter().zip(b).enumerate().any(|(i, (a, b))| {
-                    self.path.truncate(back);
-                    let _ = write!(self.path, "[{i}]");
-                    self.changed(a, b)
-                })
-            }
+            (Value::Number(x), Value::Number(y)) => number(x) != number(y),
             _ => true,
         }
     }
-}
-/// Whether two values differ only in the notation of numbers, the order of lists and new nulls.
-fn same(a: &Value, b: &Value) -> bool {
-    let (mut before, mut after) = (0, 0);
-    normal(a, &mut before) == normal(b, &mut after) && before <= after
-}
-/// The value as text, without the notation of a number and the order of a list. A `HashSet` has none.
-/// The fields that are null are only counted.
-fn normal(v: &Value, nulls: &mut usize) -> String {
-    let mut parts = Vec::new();
-    match v {
-        Value::Array(a) => {
-            parts.extend(a.iter().map(|v| normal(v, nulls)));
-            parts.sort_unstable();
-            format!("[{}]", parts.join(","))
+    fn hash(&mut self, v: &Value) -> PartHash {
+        // A list can hold lists, and each of them asks for the hashes below it.
+        let key = std::ptr::from_ref(v);
+        if let Some(hash) = self.hashes.get(&key) {
+            return *hash;
         }
-        Value::Object(o) => {
-            for (name, v) in o {
-                if v.is_null() {
-                    *nulls += 1;
-                } else {
-                    parts.push(format!("{name:?}:{}", normal(v, nulls)));
+        let scalar = |hash| (hash, 0, hash);
+        let hash = match v {
+            Value::Null => NULL,
+            Value::Bool(b) => scalar(digest(b)),
+            Value::Number(n) => scalar(digest(number(n))),
+            Value::String(text) => scalar(digest(sorted(text))),
+            Value::Array(a) => group(a.iter().map(|v| ("", self.hash(v))).collect(), true),
+            Value::Object(o) => {
+                let parts = o.iter().map(|(name, v)| (&**name, self.hash(v)));
+                group(parts.collect(), false)
+            }
+        };
+        self.hashes.insert(key, hash);
+        hash
+    }
+}
+const NULL: PartHash = (0, 1, 0);
+fn group(mut parts: Vec<(&str, PartHash)>, list: bool) -> PartHash {
+    parts.sort_unstable();
+    let nulls = parts.iter().map(|(_, part)| part.1).sum();
+    let all: Vec<_> = parts.iter().map(|(name, part)| (name, part.2)).collect();
+    let all = digest((list, all));
+    parts.retain(|(_, part)| list || *part != NULL);
+    let some: Vec<_> = parts.iter().map(|(name, part)| (name, part.0)).collect();
+    (digest((list, some)), nulls, all)
+}
+fn digest(v: impl Hash) -> u64 {
+    let mut hash = DefaultHasher::new();
+    v.hash(&mut hash);
+    hash.finish()
+}
+fn sorted(text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.sort_unstable();
+    bytes
+}
+/// The texts that have one of these groups of bytes, by place and bytes. The place has no index,
+/// because a list can have another order each time.
+fn texts<'v>(
+    v: &'v Value,
+    moved: &BTreeMap<Vec<u8>, String>,
+) -> BTreeMap<(Rc<str>, Vec<u8>), Vec<&'v str>> {
+    let mut found = BTreeMap::<_, Vec<_>>::new();
+    let mut open: Vec<(Rc<str>, _)> = Vec::new();
+    if !moved.is_empty() {
+        open.push(("".into(), v));
+    }
+    while let Some((place, v)) = open.pop() {
+        match v {
+            Value::Array(a) => open.extend(a.iter().map(|v| (Rc::clone(&place), v))),
+            Value::Object(o) => open.extend(o.iter().map(|(name, v)| {
+                let mut place = place.to_string();
+                push(&mut place, name);
+                (place.into(), v)
+            })),
+            Value::String(text) => {
+                let bytes = sorted(text);
+                if moved.contains_key(&bytes) {
+                    found.entry((place, bytes)).or_default().push(&**text);
                 }
             }
-            parts.sort_unstable();
-            format!("{{{}}}", parts.join(","))
+            _ => {}
         }
-        Value::Number(n) => {
-            // JSON has the shortest digits of a float. An integer with these digits can be another
-            // number. No integer type goes beyond 2^128.
-            let whole = as_float(n).and_then(|f| f.as_f64());
-            let whole = whole.filter(|f| f.fract() == 0.0 && f.abs() < u128::MAX as f64);
-            let text = whole.map_or_else(|| n.to_string(), |f| format!("{f:.0}"));
-            let (digits, exponent) = digits(&text);
-            let minus = text.starts_with('-') && !digits.is_empty();
-            format!("{}{digits}e{exponent}", if minus { "-" } else { "" })
-        }
-        v => v.to_string(),
     }
+    found.values_mut().for_each(|texts| texts.sort_unstable());
+    found
+}
+/// The number as text, without its notation.
+fn number(n: &serde_json::Number) -> String {
+    // JSON has the shortest digits of a float. An integer with these digits can be another number.
+    // No integer type goes beyond 2^128.
+    let whole = as_float(n).and_then(|f| f.as_f64());
+    let whole = whole.filter(|f| f.fract() == 0.0 && f.abs() < u128::MAX as f64);
+    let text = whole.map_or_else(|| n.to_string(), |f| format!("{f:.0}"));
+    let (digits, exponent) = digits(&text);
+    let minus = text.starts_with('-') && !digits.is_empty();
+    format!("{}{digits}e{exponent}", if minus { "-" } else { "" })
 }
 pub(crate) fn encoding(_: impl fmt::Display) -> Error {
     whole("its own `Serialize` failed")
