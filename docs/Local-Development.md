@@ -29,7 +29,7 @@ For the whole suite, use the following command.
 bash scripts/test-local.sh
 ```
 
-The `floci` argument runs the DynamoDB, Cosmos, Firestore and Oracle contracts against Floci in a separate Compose project, so it can run beside the vendor services. It sets `KEYLOOM_TEST_TARGET=floci` for the tests and leaves out the failure tests. Every other argument uses the vendor images. Remove the Floci containers with `docker compose -f compose.floci.yaml down --volumes`.
+The `floci` argument runs the DynamoDB, Cosmos, Firestore and Oracle contracts against Floci in a separate Compose project, so it can run beside the vendor services. It sets `KEYLOOM_TEST_TARGET=floci` for the tests and leaves out the failure tests and the table of values. Every other argument uses the vendor images. Remove the Floci containers with `docker compose -f compose.floci.yaml down --volumes`.
 
 When starting one service, Compose leaves any previously started services running. Run `docker compose ps --all` to inspect them.
 

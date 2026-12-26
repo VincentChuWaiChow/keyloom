@@ -44,8 +44,9 @@ const EXTENDED_JSON: [&str; 18] = [
     "$undefined",
     "$uuid",
 ];
-/// Cosmos adds `_attachments` to an object that holds one of these. A struct ignores it, a map does not.
+/// Cosmos adds a field to an object that holds one of these. A struct ignores it, a map does not.
 const COSMOS_SYSTEM: [&str; 4] = ["_etag", "_rid", "_self", "_ts"];
+const COSMOS_ADDS: &str = "_attachments";
 
 /// What one service can hold.
 #[derive(Clone, Copy, Debug)]
@@ -240,11 +241,11 @@ fn differs(a: &Value, b: &Value, path: &mut String) -> bool {
     let back = path.len();
     match (a, b) {
         (Value::Object(a), Value::Object(b)) => {
-            a.iter().any(|(name, a)| {
+            fields(a).any(|(name, a)| {
                 path.truncate(back);
                 push(path, name);
                 b.get(name).is_none_or(|b| differs(a, b, path))
-            }) || b.iter().any(|(name, b)| {
+            }) || fields(b).any(|(name, b)| {
                 path.truncate(back);
                 push(path, name);
                 // A flattened `Option` that was `None` comes back with empty fields.
@@ -261,6 +262,11 @@ fn differs(a: &Value, b: &Value, path: &mut String) -> bool {
         }
         _ => true,
     }
+}
+/// The entry that Cosmos adds comes last, so that the path leads to the field that causes it.
+fn fields(o: &serde_json::Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
+    let own = o.iter().filter(|(name, _)| *name != COSMOS_ADDS);
+    own.chain(o.get_key_value(COSMOS_ADDS))
 }
 /// Whether two values differ only in the notation of numbers, the order of lists and of the words in
 /// a text, and new nulls.
@@ -279,7 +285,11 @@ fn normal(v: &Value, parse: bool) -> (String, Vec<u64>) {
     let (mut parts, mut nulls) = (Vec::new(), Vec::new());
     let mut part = |name: &str, v: &Value, parse: bool| {
         let (text, below) = normal(v, parse);
-        nulls.extend(below.into_iter().map(|null| digest((name, null))));
+        if !below.is_empty() {
+            // A long name above many nulls must not be hashed for each of them.
+            let name = digest(name);
+            nulls.extend(below.into_iter().map(|null| digest((name, null))));
+        }
         text
     };
     let text = match v {
@@ -324,7 +334,7 @@ fn digest(v: impl Hash) -> u64 {
 }
 /// The words of a text and what separates them, in a fixed order.
 fn words(text: &str) -> Vec<&str> {
-    let between = |c: char| c.is_whitespace() || ",;|&()[]{}".contains(c);
+    let between = |c: char| c.is_whitespace() || ",;:=|&\"'\\()[]{}".contains(c);
     let mut words: Vec<_> = text.split(between).chain(text.matches(between)).collect();
     words.sort_unstable();
     words
@@ -456,7 +466,7 @@ fn with_cosmos_fields(v: &mut Value) {
         Value::Object(o) => {
             o.values_mut().for_each(with_cosmos_fields);
             if COSMOS_SYSTEM.iter().any(|name| o.contains_key(*name)) {
-                o.entry("_attachments").or_insert("attachments/".into());
+                o.entry(COSMOS_ADDS).or_insert("attachments/".into());
             }
         }
         _ => {}

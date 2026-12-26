@@ -388,6 +388,22 @@ impl<'de> Deserialize<'de> for Inner {
             .map_err(de::Error::custom)
     }
 }
+/// A set inside a text, in the random order of the set, with a name in front.
+#[derive(Debug)]
+struct Ids(BTreeSet<u8>);
+impl Serialize for Ids {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let ids: HashSet<_> = self.0.iter().map(u8::to_string).collect();
+        s.serialize_str(&format!("ids={}", Vec::from_iter(ids).join(",")))
+    }
+}
+impl<'de> Deserialize<'de> for Ids {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let ids = String::deserialize(d)?.replace("ids=", "");
+        let ids = ids.split(',').map(str::parse).collect::<Result<_, _>>();
+        ids.map(Self).map_err(de::Error::custom)
+    }
+}
 fn semicolons<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(String::deserialize(d)?.replace(',', ";"))
 }
@@ -468,6 +484,7 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         struct Turned { id: u8, #[serde(deserialize_with = "reversed")] code: String }
         struct Semicolons { #[serde(deserialize_with = "semicolons")] s: String }
         struct OtherList { #[serde(deserialize_with = "other_list")] s: String }
+        struct Lost { #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")] _ts: Option<u8> }
         #[serde(untagged)]
         enum Moved { A { a: u8 }, B { b: u8, x: Option<u8> }, C { a: u8, x: Option<u8> }, D { b: u8 } }
         struct Pair { x: u8, y: u8 }
@@ -568,6 +585,7 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "a text that is read in reverse" => Reversed { a: Inner::new(9), s: text("01/02") }, [No("v.s"); 3];
         "texts that trade places in a list" => turned, [No("v[0].code"); 3];
         "a comma that is read as a semicolon" => Semicolons { s: text("a,b") }, [No("v.s"); 3];
+        "a lost field with a name of Cosmos DB" => Lost { _ts: Some(3) }, [No("v._ts"); 3];
         "a null that is left out later" => null(), [No("v.any"); 3];
         "such a null in a list" => [null()], [No("v[0].any"); 3];
         "a null behind a variant with another one" => paid(None), [No("v.amount"); 3];
@@ -586,6 +604,7 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "a flattened None with optional fields" => User { profile: None }, [empty; 3];
         // These read back in another order.
         "a set" => set(), SAME;
+        "a set as text behind a name" => Ids((0..20).collect()), SAME;
         "a map as text" => Inner::new(20), SAME;
         "maps of two entries as text" => pairs, SAME;
         "a set of texts with the same bytes" => Set(texts_of_abc.into()), SAME;

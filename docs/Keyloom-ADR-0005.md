@@ -12,11 +12,11 @@ Keyloom used to send whatever Serde produced. Tests with difficult values on the
 
 ## Decision
 
-**A value is refused, never adjusted.** `Unstorable` names the field if one field is the cause, and nothing is sent. The AWS SDK for PHP offers options that drop an invalid value or store null in its place. That loses data, and nobody notices. Only the application knows whether a NaN should become null, zero or an error.
+**A value is refused, never adjusted.** `Unstorable` names the field where Keyloom knows it, and nothing is sent. The AWS SDK for PHP offers options that drop an invalid value or store null in its place. That loses data, and nobody notices. Only the application knows whether a NaN should become null, zero or an error.
 
 **A record is proven by decoding it.** Before each write, the adapter decodes what it has encoded, compares the key and checks the decoded entity again. A list of rules cannot know the `Serialize` and `Deserialize` of every application. Decoding finds a skipped field without a default, or a type that does not accept what it wrote.
 
-**Both entities must write the same JSON.** The decoded entity is encoded once more, and the two texts are compared without the notation of numbers, additional nulls, the order of lists and the order of the words in a text. This finds a field that got lost on the way, for example in a field with `skip_deserializing`, or in an untagged enum whose first variant hides a longer one. It does not need `PartialEq`. The two orders do not count because a `HashSet`, or a `HashMap` that is stored as one text, has another one after each read.
+**Both entities must write the same JSON.** The decoded entity is encoded once more, and the two texts are compared without the notation of numbers, additional fields that are null, the order of lists and the order of the words in a text. This finds a field that got lost on the way, for example in a field with `skip_deserializing`, or in an untagged enum whose first variant hides a longer one. It does not need `PartialEq`. The two orders do not count because a `HashSet`, or a `HashMap` that is stored as one text, has another one after each read.
 
 The check in front is still needed. JSON text writes `Some(NaN)` and `None` in the same way, so the comparison cannot tell them apart.
 

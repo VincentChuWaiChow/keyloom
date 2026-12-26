@@ -273,7 +273,8 @@ A property holds for every order of events in the test model. Other clients crea
 | `Conflict` from `save` | Nothing, except in limit 1 | Read again and redo the edit. If an earlier `save` of this snapshot returned `Storage`, the stored record may be your own write. |
 | `Storage` | Nothing if the read failed, which is always the case for `first_or_fail` and `first_or_new`. Otherwise unknown. The error does not say which. | See limit 3. |
 | `InvalidKey`, `KeyMismatch` | Nothing | Either the code produced an invalid or different key, or the record stored under this key holds one. In the second case, inspect the stored data. |
-| `Json`, `Corrupt` | Nothing | The stored record is damaged, or the entity cannot be encoded. The record is not overwritten. MongoDB and Cosmos DB report most of these cases as `Storage`, and calling again does not help. |
+| `Json`, `Corrupt` | Nothing | The stored record is damaged. The record is not overwritten. MongoDB and Cosmos DB report most of these cases as `Storage`, and calling again does not help. |
+| `Unstorable` | Nothing | The database could not give the entity back unchanged. Fix the value, see [KL-14](../../../docs/Keyloom-Specification.md#3-storage-and-failure-semantics). |
 
 ### Known limits
 
