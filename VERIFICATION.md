@@ -105,7 +105,7 @@ CI starts no database and contacts no managed service. The integration results i
 | DynamoDB: a committed create, replace or delete whose response was lost came back as `Conflict`, because the SDK resent it | DynamoDB Local | `Storage` |
 | Cosmos DB: the same | vNext emulator | `Storage` |
 | Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
-| Cosmos DB: a record with the id `.` or `..` could be created but not read. With `..`, `Backend::write` accepted a stale version and `Backend::remove` deleted the whole container | vNext emulator | Both ids work like any other. A record that was stored earlier under such an id stays unreadable |
+| Cosmos DB: a record with the id `.` or `..` could be created but not read. With `..`, `Backend::write` accepted a stale version and `Backend::remove` deleted the whole container | vNext emulator | Both ids work like any other. A record that the previous adapter stored under such an id now reads as absent, and a create adds a second one. Find old records with a query on `c.id` and store them again |
 | Oracle NoSQL: a row without a value read as absent. A row, or the answer to a write, with an empty version gave a snapshot whose next replace and delete were unconditional | Scripted replies only | `Corrupt` for the row, `Storage` for the write |
 | Cosmos DB: a record, or the answer to a write, with an empty ETag gave such a snapshot too. Over Gateway 2.0 the driver leaves out the condition | Scripted replies only | The same |
 | Firestore: a replace or delete that was rejected during a brief outage came back as `Conflict`, although the caller's version was still current | Scripted replies only | `Storage` |

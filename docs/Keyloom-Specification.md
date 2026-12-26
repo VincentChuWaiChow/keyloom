@@ -111,7 +111,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 |---|---|---|---|
 | Memory | Key pair, JSON string | Fresh UUID under one mutex | Process-local |
 | DynamoDB | String `pk` and `id`, JSON string `payload`, optional index attributes | Absence check on create, UUID `rev` equality on replace and delete | Strong point read, eventual GSI |
-| Azure Cosmos DB for NoSQL | `/pk` partition path, string `id`, nested `payload`. The ids `.` and `..` are stored as `~.` and `~..` | Create item, then ETag with If-Match | Client and account policy |
+| Azure Cosmos DB for NoSQL | `/pk` partition path, string `id`, nested `payload`. The ids `.` and `..` are stored as `~.` and `~..`. A record that an earlier version stored under the plain id reads as absent | Create item, then ETag with If-Match | Client and account policy |
 | Firestore in Native mode | One document per record, named by a hash prefix and both key parts, with JSON string `payload` and UUID `rev` | Precondition `exists = false` on create, then `update_time` equality. The new `rev` makes every write change `update_time` | Strong |
 | Bigtable | Row key `partition#id`, cells `payload` (JSON) and `rev` (UUID) in one column family | `CheckAndMutateRow`: no cell in the family on create, then equality with the newest `rev` | Strong when all traffic uses one cluster |
 | Oracle NoSQL | String columns `pk`, `id`, `payload`. Primary key `(SHARD(pk), id)` | `if_absent` then native row version | Absolute consistency requested |

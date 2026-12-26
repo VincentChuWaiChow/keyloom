@@ -289,7 +289,11 @@ async fn own_commit_is_not_a_conflict() -> Result<()> {
         Loss::Status(500),
         Loss::Status(503),
     ] {
-        for faults in [vec![Committed(loss)], vec![Committed(loss), THROTTLED]] {
+        for faults in [
+            vec![Committed(loss)],
+            vec![Committed(loss), THROTTLED],
+            vec![THROTTLED, Committed(loss)],
+        ] {
             for write in WRITES {
                 let result = attempt(&account, &repo, write, &faults).await;
                 let case = format!("{write:?} {faults:?}: {result:?}");
