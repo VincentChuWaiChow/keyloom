@@ -101,7 +101,7 @@ Three pull requests. Marshalling comes first, because it stops new records from 
 - [x] 10. Update the documents for the mapping: KL-01 (markers, `Mapped`, `Database`), KL-03, KL-04, KL-06 (`InvalidTable`, `ForeignSnapshot`), KL-10, the table names in the ownership table, the new KL-15 with its row in the acceptance table, "adding a backend", the decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
   - _Requirements: 2.5, 10.3, 11.6_
 
-- [ ] 11. Checkpoint: review and open pull request 2, with the same runs as task 5
+- [x] 11. Checkpoint: review and open pull request 2, with the same runs as task 5
   - _Requirements: 1.7, 11.2, 11.3_
 
 ### Pull request 3: typed attributes on DynamoDB
