@@ -34,8 +34,9 @@ pub enum Error {
     Corrupt,
     #[error("JSON encoding or decoding failed")]
     Json(#[from] serde_json::Error),
-    /// The database could not give this entity back unchanged, so the write was not sent. The text
-    /// holds no field value, but it can hold a map key.
+    /// The database could not give this entity back unchanged, so the write was not sent. `path`
+    /// names the field, or it is `the record` or `the key`. The text holds no field value, but it
+    /// can hold a map key.
     #[error("cannot store {path}: {reason}")]
     Unstorable { path: String, reason: String },
     #[error("storage operation failed")]
@@ -81,7 +82,9 @@ pub trait Backend<T: Entity>: Send + Sync {
     type Version: Send + Sync;
     fn read(&self, key: &Key) -> impl Future<Output = Result<Option<(T, Self::Version)>>> + Send;
     /// Returns the version of the record that this call stored. Take it from the write itself, not
-    /// from a read. Return Storage if the write succeeded but its response has no version.
+    /// from a read. Return Storage if the write succeeded but its response has no version. Return
+    /// Unstorable, before any request, for a value that a read could not give back.
+    /// `marshal::JsonText` does that for JSON text.
     fn write(
         &self,
         key: &Key,

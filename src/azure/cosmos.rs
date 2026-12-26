@@ -58,7 +58,7 @@ fn earlier_attempts_were_refused(err: &CosmosError) -> bool {
 }
 fn failure(err: CosmosError) -> Error {
     let status = err.status();
-    if status.sub_status().map(|s| s.value()) == Some(NOT_ENCODED) {
+    if !err.is_from_wire() && status.sub_status().map(|s| s.value()) == Some(NOT_ENCODED) {
         return whole("the SDK of Cosmos DB cannot encode it");
     }
     // `is_not_found` excludes sub-statuses such as 1003, which report a missing container.
@@ -93,7 +93,7 @@ impl<T: Entity> Backend<T> for Cosmos {
         // the value can be stored, and its length stands for the size that Cosmos DB counts.
         let text = LIMITS.text(t)?;
         LIMITS.fits(text.len() + k.partition().len() + id.len() + ENVELOPE)?;
-        LIMITS.prove(t, from_cosmos(&text))?;
+        LIMITS.prove(t, &text, from_cosmos(&text))?;
         let data = Row {
             pk: k.partition().into(),
             id: id.clone(),

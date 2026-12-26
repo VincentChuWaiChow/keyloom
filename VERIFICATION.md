@@ -154,7 +154,7 @@ Use the versions above or document replacements. Start disposable services on lo
 
 ```sh
 cargo test --locked --all-features
-cargo test --locked --all-features --test contract --test failures -- --ignored --nocapture --skip cosmos
+cargo test --locked --all-features --test contract --test failures --test values -- --ignored --nocapture --skip cosmos
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 

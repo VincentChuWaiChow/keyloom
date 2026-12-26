@@ -27,7 +27,7 @@ Three pull requests. Marshalling comes first, because it stops new records from 
     - _Requirements: 6.1, 6.3, 6.4, 6.6, 8.1_
   - [x] 2.3 Add the BSON form in `mongo.rs`: plain numbers in every build, and the decoding step from bytes, because the driver changes some names only there
     - _Requirements: 6.1, 6.4, 6.6, 8.1_
-  - [x] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it in `examples/verify_managed.rs` with the default limits, and in `tests/contract.rs` with `Limits::TEXT`. That test and `tests/failures/oracle.rs` use the fields today, so they have to keep a handle of their own
+  - [x] 2.4 Give `OracleNosql` a constructor, private fields and `with_limits`. Use it with the default limits in `examples/verify_managed.rs` and in `tests/contract.rs`. That test and `tests/failures/oracle.rs` use the fields today, so they have to keep a handle of their own
     - _Requirements: 9.1, 9.2, 9.3_
 
 - [x] 3. Test the values

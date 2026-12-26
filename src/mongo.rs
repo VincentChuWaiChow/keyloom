@@ -41,7 +41,9 @@ fn plain(b: &mut Bson) {
     }
 }
 
-/// The entity as nested BSON.
+/// The entity as nested BSON. The adapter checks the size, because the limit counts the whole
+/// document.
+#[derive(Clone, Copy, Debug)]
 pub struct BsonValue;
 impl Marshaler for BsonValue {
     type Stored = Bson;
@@ -53,7 +55,7 @@ impl Marshaler for BsonValue {
         let bytes = to_vec(&doc! {"payload":&payload}).map_err(encoding)?;
         let read = from_slice::<Document>(&bytes)
             .and_then(|mut row| from_bson(row.remove("payload").unwrap_or(Bson::Null)));
-        LIMITS.prove(t, read)?;
+        LIMITS.prove(t, &serde_json::to_string(t).map_err(encoding)?, read)?;
         Ok(payload)
     }
     fn unmarshal<T: Entity>(&self, stored: Bson) -> Result<T> {

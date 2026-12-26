@@ -130,6 +130,7 @@ Do not retry a business mutation blindly after a timeout. Read back using a stab
 1. **Check.** Every part of the entity is compared with the limits of the service.
 2. **Encode and measure.** The record and its key must not be larger than the service allows.
 3. **Decode.** The encoded form must decode into the entity type. The result must have the same key and pass the check again. This finds a skipped field without a default, for example.
+4. **Compare.** The decoded entity must write the same JSON as the original. The notation of numbers and the order of lists do not count. This finds a field that got lost on the way.
 
 `Unstorable` has a `path`, such as `group.scores[3]`, `the record` or `the key`, and a `reason`. Neither contains a field value. Both can contain a map key, so do not use secrets or personal data as map keys.
 
@@ -157,16 +158,16 @@ These values are accepted and read back changed.
 | A whole float such as `1.0` inside a `serde_json::Value`, a `bson::Bson` or an untagged enum with an integer variant | `1` | Cosmos DB |
 | `Bson::Int64` that fits 32 bits | `Bson::Int32` | Cosmos DB and JSON text |
 
-The [design](../.kiro/specs/entity-mapping/design.md#accepted-changes) lists the remaining cases. They concern a field named `_attachments` on Cosmos DB, map types that keep an order, integers that an older version stored on Cosmos DB, and builds that enable `serde_json/arbitrary_precision`. The Oracle SDK enables that feature for the whole program.
+The [design](../.kiro/specs/entity-mapping/design.md#accepted-changes) lists the remaining cases. They concern a number in an untagged enum, a field named `_attachments` on Cosmos DB, map types that keep an order, integers that an older version stored on Cosmos DB, and builds that enable `serde_json/arbitrary_precision`. The Oracle SDK enables that feature for the whole program.
 
-**Old records.** A record that an older version stored and could read can still be read and deleted. If it holds a value that is now refused, `replace` returns `Unstorable` until the application changes that value. If the key is too long for the limits of `OracleNosql`, raise the limit. The design lists the [newly refused values](../.kiro/specs/entity-mapping/design.md#newly-refused-values).
+**Old records.** A record that an older version stored and could read can still be read and deleted, apart from [known limit 14](../.kiro/specs/entity-mapping/design.md#known-limits) of the design. If it holds a value that is now refused, `replace` returns `Unstorable` until the application changes that value. If the key is too long for the limits of `OracleNosql`, raise the limit. The design lists the [newly refused values](../.kiro/specs/entity-mapping/design.md#newly-refused-values).
 
 **Not checked.** These cases can still fail or change.
 
-- `Entity` does not require `PartialEq`, so the decoded fields are not compared with the original. A `Deserialize` that accepts a wrong value goes unnoticed.
-- The entity is serialized more than once. A type that writes something else each time can pass the check and fail later.
-- `Limits::check` does not know the index attributes of DynamoDB. It also misses two SDK rules. The Cosmos DB SDK cannot encode a map whose keys have an `Option` type, and the MongoDB driver cannot decode a type that asks for a borrowed `&str`. Both adapters return `Unstorable` for these.
-- The limits come from vendor documentation and local databases. Google writes 100 MB for a Bigtable cell and Microsoft 2 MB for a Cosmos DB record. Keyloom reads both as powers of two, so a service can refuse a record just below its limit. The Cosmos DB emulator counts the form that the SDK sends, which can be larger than the JSON text. The write then returns `Storage`. No managed service has been tested.
+- `Entity` does not require `PartialEq`, so step 4 compares what the entities write. A change that `Serialize` hides goes unnoticed, and so does a list that comes back in another order.
+- The entity is serialized more than once. If it writes something else each time, step 4 is skipped, and the write can still fail later.
+- `Limits::check` does not know the index attributes of DynamoDB. It also misses some rules of the SDKs. In its default form, the Cosmos DB SDK cannot encode a map whose keys have an `Option` type. The MongoDB driver cannot decode a type that asks for a borrowed `&str`, or a struct that has the name and the field of a `bson` type but other content. The adapters return `Unstorable` for these.
+- The limits come from vendor documentation and local databases. Microsoft writes 2 MB for a Cosmos DB record. Keyloom reads it as 2 MiB, so the service can refuse a record just below the limit. The Cosmos DB emulator counts the form that the SDK sends, which can be larger than the JSON text. The write then returns `Storage`. No managed service has been tested.
 
 [ADR-0005](Keyloom-ADR-0005.md) explains the decisions.
 
@@ -222,7 +223,7 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 
 To add a database, create `src/<provider>/<database>.rs`, declare it in the provider's `mod.rs`, add its SDK and feature to `Cargo.toml`, list the feature under its provider's feature, call the shared contract from a test, and add the database to `tests/values/`. CI finds the feature by itself and fails if no file under `tests/` is gated on it. A new provider also needs a folder, one line in `src/lib.rs`, and a provider feature that `managed` includes. A local emulator needs an entry in `compose.yaml`, or `compose.floci.yaml` for Floci, and in `scripts/test-local.sh` and `docker-acceptance.yml`. Add an arm to `examples/verify_managed.rs` and a row to the README table. To remove a database, delete the same entries. The source of the other adapters stays the same in either case. [ADR-0003](Keyloom-ADR-0003.md) explains the layout.
 
-A new backend must specify its physical key mapping, limits, version lifecycle, error mapping and consistency assumptions. It must follow the steps of KL-14. A backend that stores JSON text can use `JsonText` with its own `Limits`. For another stored form, implement `Marshaler`. It must return the version from the write itself, and `Conflict` only for a write that was not stored. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
+A new backend must specify its physical key mapping, limits, version lifecycle, error mapping and consistency assumptions. It must follow the steps of KL-14. A backend that stores JSON text can use `JsonText` with its own `Limits`. For another stored form, implement `Marshaler`. The backend must return the version from the write itself, and `Conflict` only for a write that was not stored. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
 
 ## 7. Local development contract
 

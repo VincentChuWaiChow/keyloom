@@ -12,11 +12,13 @@ Keyloom used to send whatever Serde produced. Tests with difficult values on the
 
 ## Decision
 
-**A value is refused, never adjusted.** `Unstorable` names the field, and nothing is sent. The AWS SDK for PHP offers options that drop an invalid value or store null in its place. That loses data, and nobody notices. Only the application knows whether a NaN should become null, zero or an error.
+**A value is refused, never adjusted.** `Unstorable` names the field if one field is the cause, and nothing is sent. The AWS SDK for PHP offers options that drop an invalid value or store null in its place. That loses data, and nobody notices. Only the application knows whether a NaN should become null, zero or an error.
 
 **A record is proven by decoding it.** Before each write, the adapter decodes what it has encoded, compares the key and checks the decoded entity again. A list of rules cannot know the `Serialize` and `Deserialize` of every application. Decoding finds a skipped field without a default, or a type that does not accept what it wrote.
 
-The check in front of it is still needed, because decoding does not notice a value that changes. It also names the field.
+**Both entities must write the same JSON.** The decoded entity is encoded once more, and the two texts are compared without the notation of numbers and the order of lists. This finds a field that got lost on the way, for example in a field with `skip_deserializing`, or in an untagged enum whose first variant hides a longer one. It does not need `PartialEq`.
+
+The check in front is still needed. JSON text writes `Some(NaN)` and `None` in the same way, so the comparison cannot tell them apart.
 
 **One trait, two stored forms.** `Marshaler` has one method for each direction. `JsonText` implements it for the databases that keep the payload as text, and `BsonValue` for MongoDB. The five adapters for JSON text share one implementation and differ only in their `Limits`. An adapter outside Keyloom can use `JsonText` or implement the trait. Cosmos DB does not implement it, because its SDK encodes the record itself. Its adapter runs the same steps.
 
@@ -30,17 +32,17 @@ The check in front of it is still needed, because decoding does not notice a val
 
 | Alternative | Why not |
 |---|---|
-| Only the decoding step | It prevents every unreadable record, but misses values that change silently. |
+| Only the decoding and the comparison | They miss a value that JSON text writes like another one, such as `Some(NaN)`. |
 | Only the check | It cannot know the serde code of the application. |
-| Compare the decoded entity with the original | It needs `PartialEq` on every entity, and NaN is not equal to itself. |
+| Compare the entities with `==` instead of what they write | It needs `PartialEq` on every entity, and NaN is not equal to itself. |
 | Put the check into the encoder | It saves one pass over the value. A prototype took 1,085 lines instead of about 700 and gave no better results. |
 | A nesting limit per service | An entity that works on one database could then fail on another. |
 
 ## Consequences
 
-- A write costs more CPU time. In a prototype on one machine, a JSON record of 9.5 KB took about 140 µs to prepare instead of 12 µs, and one of 360 KB about 5 ms instead of 0.5 ms. Next to a network request, only the large one matters.
+- A write costs more CPU time. In a release build on one machine, a JSON record of 6.5 KB took about 75 µs to prepare instead of 7 µs, and one of 260 KB about 3 ms instead of 0.3 ms. A `HashSet` has another order after decoding, so the texts have to be parsed. The same records with a set took about 220 µs and 8 ms. Next to a network request, only the large ones matter.
 - Some writes that worked before are refused, such as 97 levels of nesting. The [design](../.kiro/specs/entity-mapping/design.md#newly-refused-values) lists them all. An old record with such a value can still be read and deleted, if it could be read before.
 - A record that could not be read before stays that way. Repair it with the database's own SDK.
 - Code that looked for `Json` or `Storage` after a value could not be encoded gets `Unstorable`.
 - `OracleNosql` has a constructor and private fields, so code that built the struct by hand has to change.
-- An entity is serialized more than once per write, so its `Serialize` must write the same each time.
+- An entity is serialized more than once per write. If its `Serialize` writes something else each time, for example because it encrypts with a random nonce, the comparison is skipped.

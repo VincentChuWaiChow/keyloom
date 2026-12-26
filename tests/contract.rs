@@ -365,12 +365,7 @@ async fn with_oracle_table(
 #[tokio::test]
 #[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
 async fn oracle_local_contract() -> Result<()> {
-    with_oracle_table(async |adapter| {
-        // The contract uses longer keys than the cloud service allows.
-        let adapter = adapter().with_limits(keyloom::Limits::TEXT);
-        local_contract(&Repository::new(adapter)).await
-    })
-    .await
+    with_oracle_table(async |adapter| local_contract(&Repository::new(adapter())).await).await
 }
 
 #[cfg(feature = "oracle-nosql")]

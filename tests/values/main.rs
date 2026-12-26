@@ -344,6 +344,57 @@ fn old_records_can_be_read() -> Result<()> {
     Ok(())
 }
 
+/// The table compares only the path of a refusal.
+#[test]
+fn the_reason_names_the_cause() {
+    #[derive(Serialize, Deserialize)]
+    struct Skipped {
+        #[serde(skip_serializing)]
+        #[allow(dead_code)]
+        secret: String,
+    }
+    #[derive(Serialize, Deserialize)]
+    struct Two {
+        #[serde(flatten)]
+        a: BTreeMap<String, u8>,
+        #[serde(flatten)]
+        b: BTreeMap<String, u8>,
+    }
+    let secret = SECRETS[0].into();
+    let (_, reason) = refusal(Limits::TEXT.check(&row("a", Skipped { secret })));
+    assert!(reason.contains("missing field `secret`"), "{reason}");
+    let (a, b) = ([("n".into(), 1)].into(), BTreeMap::new());
+    let (path, reason) = refusal(Limits::TEXT.check(&row("a", Two { a, b })));
+    assert_eq!(path, "v");
+    assert!(reason.contains(r#"the name "n" occurs twice"#), "{reason}");
+}
+
+/// Serde code that is not the same twice cannot be compared, for example one that encrypts.
+#[test]
+fn a_type_that_never_writes_the_same_text_is_stored() -> Result<()> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NONCE: AtomicU32 = AtomicU32::new(0);
+    #[derive(Debug, PartialEq)]
+    struct Sealed(String);
+    impl Serialize for Sealed {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            (NONCE.fetch_add(1, Ordering::Relaxed), &self.0).serialize(s)
+        }
+    }
+    impl<'de> Deserialize<'de> for Sealed {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            <(u32, String)>::deserialize(d).map(|(_, text)| Self(text))
+        }
+    }
+    let sealed = row("a", Sealed("x".into()));
+    let text = JsonText(Limits::PORTABLE).marshal(&sealed)?;
+    let read: Row<Sealed> = JsonText(Limits::PORTABLE).unmarshal(text)?;
+    assert_eq!(read.v, sealed.v);
+    #[cfg(feature = "mongo")]
+    keyloom::mongo::BsonValue.marshal(&sealed)?;
+    Ok(())
+}
+
 /// The sizes at which the table cannot look, because no database has exactly this limit.
 #[test]
 fn a_portable_record_leaves_room_for_the_row_around_it() -> Result<()> {

@@ -176,7 +176,7 @@ impl<T: Entity> Backend<T> for Bigtable {
             }
         }
         let (body, rev) = body.zip(rev).ok_or(Error::Corrupt)?;
-        let body = String::from_utf8(body).map_err(|_| Error::Corrupt)?;
+        let body = String::from_utf8(body).map_err(|e| Error::Json(serde::de::Error::custom(e)))?;
         Ok(Some((CODEC.unmarshal(body)?, rev)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {

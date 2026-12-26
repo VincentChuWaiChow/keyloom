@@ -411,6 +411,8 @@ async fn refused_write_is_a_storage_error() -> Result<()> {
     let repo = account.repo(PATIENT).await;
     for refusal in [
         Refused(400, ""),
+        // The number that the SDK gives an error of its own encoder.
+        Refused(400, "x-ms-substatus: 20021"),
         Refused(401, ""),
         Refused(403, ""),
         Refused(404, "x-ms-substatus: 1002"),

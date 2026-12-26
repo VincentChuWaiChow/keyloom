@@ -25,7 +25,7 @@ The second part fixes defects that exist today. On 25 December 2026, 148 difficu
 - **Some writes that work today are refused.** Examples are integers beyond 2<sup>53</sup> − 1 on Cosmos DB, values nested 97 levels or deeper, and keys longer than 64 bytes on Oracle NoSQL unless the application sets another limit. The [design](design.md#newly-refused-values) lists all of them.
 - **A stored record that can be read today can still be read and deleted.** If it holds a refused value, it cannot be replaced until that value is changed. A record that is already stuck stays stuck. It has to be repaired with the database's own SDK.
 - **Some code does not compile any more.** The design lists the [source-level breaks](design.md#source-level-breaks).
-- **A write costs more CPU time.** A record of 9.5 KB took about 140 µs to prepare instead of 12 µs.
+- **A write costs more CPU time.** A record of 6.5 KB took about 75 µs to prepare instead of 7 µs.
 
 Entities, stored records and hand-built adapters otherwise stay as they are. The mapping is optional.
 
@@ -152,7 +152,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 1. WHEN a Marshaler has encoded a record, it SHALL decode the result before the write is sent.
 2. IF that decoding fails, THEN THE Marshaler SHALL return a local refusal.
 3. IF the decoded entity has another key than the original, THEN THE Marshaler SHALL return a local refusal.
-4. IF the decoded entity could not be written again unchanged, THEN THE Marshaler SHALL return a local refusal.
+4. IF the decoded entity could not be written again, or would write something else, THEN THE Marshaler SHALL return a local refusal.
 
 ### Requirement 8: Give the same result in every build
 

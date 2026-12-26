@@ -5,7 +5,10 @@
 use super::*;
 use serde::{Deserializer, Serializer, de};
 use serde_json::value::RawValue;
-use std::result::Result;
+use std::{
+    collections::{BTreeSet, HashSet},
+    result::Result,
+};
 
 const SAME: [Expect<'static>; 3] = [Same; 3];
 /// Refused because the record as a whole does not read back.
@@ -71,6 +74,8 @@ async fn floats<S: Store>(run: &mut Run<S>) {
         enum Event { Goal { f: f32 } }
         #[serde(untagged)]
         enum Number { I(i64), F(f64) }
+        #[serde(untagged)]
+        enum FloatFirst { F(f64), I(i64) }
     }
     let nan = [None, Some(f64::NAN)].into();
     let nan = Group {
@@ -95,10 +100,15 @@ async fn floats<S: Store>(run: &mut Run<S>) {
         "1.0 in a type without integers" => FloatOnly(1.0), [Same, strict, Same];
         "1.0 in an enum with an integer" => Number::F(1.0), [Same, Reads("I(1)"), Same];
         "2^60 in an enum with an integer" => Number::F((1u64 << 60) as f64), SAME;
-        // Serde takes the first variant that matches.
+        // Serde takes the first variant that matches. The number has to stay the same.
         "1.5 behind another variant" => F32OrAny::Any(json!(1.5)), [Reads("F(1.5)"); 3];
-        // The f32 would be infinite.
-        "1e300 behind an f32" => F32OrAny::Any(json!(1e300)), [RECORD; 3];
+        "an integer behind a float" => FloatFirst::I(-5), [Reads("F(-5.0)"); 3];
+        "2^60 + 1 behind a float" => FloatFirst::I((1 << 60) + 1), [v; 3];
+        "more digits than an f32" => F32OrAny::Any(json!(0.123456789)), [v; 3];
+        "1e300 behind an f32" => F32OrAny::Any(json!(1e300)), [v; 3];
+        "1e300 behind an f32, beside NaN" => (f64::NAN, F32OrAny::Any(json!(1e300))), [No("v[0]"), No("v[0]"), No("v[1]")];
+        // The only f32 that changes when it is read through an f64, as Serde does for a tagged type.
+        "an f32 that is rounded twice" => Event::Goal { f: 7.038531e-26 }, [No("v.f"), No("v.f"), Same];
     }
 }
 
@@ -113,6 +123,7 @@ async fn integers<S: Store>(run: &mut Run<S>) {
         "a secret i64" => 8_675_309_000_000_000_000i64, [Same, v, Same];
         "a secret u64" => 18_086_753_090_000_000_000u64, [Same, v, v];
         "a small u128" => 5u128, [Same, Same, v];
+        "a small i128" => 5i128, [Same, Same, v];
         "10^20 as a u128" => 10u128.pow(20), [Same, v, v];
         "u128::MAX" => u128::MAX, [Same, v, v];
         "i128::MIN" => i128::MIN, [Same, v, v];
@@ -163,7 +174,6 @@ async fn numbers_in_a_value<S: Store>(run: &mut Run<S>) {
     // Every build reads -0 as a float, or it would fit the integer in front.
     let zero = Untagged::Any(json(r#"{"a": 1, "n": -0}"#));
     let any = Reads(r#"Any(Object {"a": Number(1), "n": Number(-0.0)})"#);
-    let first = Reads("Named { n: 0 }");
     rows! { run:
         "10^20 in a Value" => n(), wide("v");
         "10^20 in a flattened map" => flat, wide("v.x");
@@ -172,7 +182,8 @@ async fn numbers_in_a_value<S: Store>(run: &mut Run<S>) {
         "10^20 beside a tagged float" => Tagged::Two { f: 1.5, x: n() }, [beside, cosmos, mongo];
         "more digits than an f64" => json("0.12345678901234567890123"), wide("v");
         "other notations" => json("[1.50, 1E2, -0]"), [kept, whole, kept];
-        "-0 in an untagged enum" => zero, [any, first, any];
+        // Cosmos DB returns 0, and the first variant then takes the object without `a`.
+        "-0 in an untagged enum" => zero, [any, No("v.a"), any];
     }
     // Only `arbitrary_precision` parses this number.
     if let Ok(huge) = serde_json::from_str::<Value>("[1e400]") {
@@ -205,6 +216,15 @@ const EXTENDED_JSON: [&str; 18] = [
 async fn names<S: Store>(run: &mut Run<S>) {
     types! {
         struct Renamed { #[serde(rename = "$oid")] id: String }
+        enum Own { #[serde(rename = "$oid")] Id { a: u8 } }
+    }
+    /// A map with the key 1.5.
+    #[derive(Debug, Deserialize)]
+    struct FloatKey(#[allow(dead_code)] BTreeMap<String, u8>);
+    impl Serialize for FloatKey {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.collect_map([(1.5, 1)])
+        }
     }
     for name in [
         "",
@@ -227,6 +247,7 @@ async fn names<S: Store>(run: &mut Run<S>) {
     let private = |name| map(&format!("$serde_json::private::{name}"), text("8675309"));
     rows! { run:
         "$oid as a field" => Renamed { id: text("hunter2") }, [Same, Same, oid];
+        "$oid as a variant" => Own::Id { a: 1 }, [Same, Same, v];
         "NUL in a name" => map("a\0b", 1), [Same, Same, nul];
         // A build with `arbitrary_precision` would read the first one as a number.
         "a private name for numbers" => private("Number"), [v; 3];
@@ -234,6 +255,7 @@ async fn names<S: Store>(run: &mut Run<S>) {
         "integers as keys" => BTreeMap::from([(-7, 1), (i64::MAX, 2)]), [Same, Same, v];
         "u128::MAX as a key" => BTreeMap::from([(u128::MAX, 1)]), [Same, Same, v];
         "a boolean as a key" => BTreeMap::from([(true, 1)]), [Same, v, v];
+        "a float as a key" => FloatKey(BTreeMap::from([(text("1.5"), 1)])), [Same, v, v];
         "a list as a key" => BTreeMap::from([([1, 2], 3)]), [v; 3];
     }
     let keys = row("keys", BTreeMap::from([(Some(text("a")), 1)]));
@@ -272,7 +294,7 @@ async fn names_of_cosmos<S: Store>(run: &mut Run<S>) {
         "_attachments with a value" => own(7), SAME;
         "_attachments with null" => own(None::<u8>), SAME;
         "_attachments left out" => LeftOut { _ts: 1, _attachments: None }, [Same, added, Same];
-        "_etag in a strict struct" => Strict { _etag: text("hunter2") }, [Same, RECORD, Same];
+        "_etag in a strict struct" => [Strict { _etag: text("hunter2") }], [Same, RECORD, Same];
         "_ts as a variant" => Event::Time(1), [Same, RECORD, Same];
         "_ts beside a flattened map" => Flat { _ts: 1, rest: map("a", 2) }, as_key;
     }
@@ -304,10 +326,21 @@ async fn repeated_names<S: Store>(run: &mut Run<S>) {
         "a repeated tag" => Event::Created(info), [No("v"); 3];
         "a map that repeats a field" => Field { n: 1, rest: rest() }, [No("v"); 3];
         // Serde gives a flattened map the entries of its neighbours too.
-        "two flattened maps" => Two { a: rest(), b: map("m", 1) }, [RECORD; 3];
-        "a map before a struct" => MapFirst { rest: rest(), author: author() }, [RECORD; 3];
+        "two flattened maps" => Two { a: rest(), b: map("m", 1) }, [No("v"); 3];
+        "a map before a struct" => MapFirst { rest: rest(), author: author() }, [No("v"); 3];
         "a map after a struct" => MapLast { author: author(), rest: rest() }, SAME;
-        "an empty map beside a tagged enum" => beside, [RECORD; 3];
+        "an empty map beside a tagged enum" => beside, [No("v"); 3];
+    }
+}
+
+fn lower<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(d)?.to_lowercase())
+}
+#[derive(Serialize, Deserialize)]
+struct Set(HashSet<[u8; 2]>);
+impl Debug for Set {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.iter().collect::<BTreeSet<_>>().fmt(f)
     }
 }
 
@@ -319,6 +352,19 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         #[serde(tag = "t")]
         enum Tagged { Wide { n: u128 }, Keys { m: BTreeMap<u8, u8> } }
         struct Default { #[serde(skip)] #[allow(dead_code)] n: u8 }
+        struct Unread { #[serde(skip_deserializing)] admin: bool }
+        #[serde(untagged)]
+        enum Short { A { a: u8 }, B { a: u8, b: u8 } }
+        struct Lower { #[serde(deserialize_with = "lower")] name: String }
+        struct Pair { x: u8, y: u8 }
+        struct Nested { set: Set, inner: Option<Box<Nested>> }
+        struct Optional { #[serde(flatten)] pair: Option<Pair>, #[serde(flatten)] rest: Map<u8> }
+        struct Alias {
+            #[serde(alias = "old", default, skip_serializing_if = "Option::is_none")]
+            new: Option<u8>,
+            #[serde(flatten)]
+            rest: Map<u8>,
+        }
     }
     let plain = Plain::Named { a: None };
     let plain = [
@@ -338,6 +384,11 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
     let bytes = std::ffi::CString::new([1, 255]).unwrap();
     let keys = Tagged::Keys { m: [(1, 2)].into() };
     let raw = |s: &str| RawValue::from_string(s.into()).unwrap();
+    let set = || Set((1..9).map(|n| [n, 0]).collect());
+    let sets = (0..40).fold(None, |inner, _| {
+        let (set, inner) = (set(), inner.map(Box::new));
+        Some(Nested { set, inner })
+    });
     let parsed = Reads(r#"RawValue({"a":[2.5],"b":1})"#);
     let json_text = if precise() { parsed } else { Same };
     rows! { run:
@@ -347,11 +398,20 @@ async fn shapes<S: Store>(run: &mut Run<S>) {
         "bytes" => bytes, SAME;
         "Some(None)" => Some(None::<u8>), [Reads("None"); 3];
         "a skipped field with a default" => Default { n: 5 }, [Reads("Default { n: 0 }"); 3];
+        "a text that is read in lower case" => Lower { name: text("Hunter2") }, [No("v.name"); 3];
+        "a field that is never read" => Unread { admin: true }, [No("v.admin"); 3];
+        "a variant that hides a longer one" => [Short::A { a: 1 }, Short::B { a: 1, b: 2 }], [No("v[1].b"); 3];
+        "a pair without its other half" => Optional { pair: None, rest: map("x", 5) }, [No("v.x"); 3];
+        "an alias in a flattened map" => Alias { new: None, rest: map("old", 5) }, [No("v.old"); 3];
+        // It reads back in another order.
+        "a set" => set(), SAME;
+        "sets at 40 levels" => sets, SAME;
         // Serde cannot read these two through the buffer behind a tagged type.
         "a u128 in a tagged enum" => Tagged::Wide { n: 5 }, [RECORD, RECORD, No("v.n")];
         "integers as keys in a tagged enum" => keys, [RECORD, RECORD, No("v.m")];
         "raw JSON" => raw(r#"{"a": [2.50], "b": 1}"#), [json_text, No("v"), No("v")];
         "raw 1e999" => raw("1e999"), [No("v"); 3];
+        "raw JSON with a private name" => raw(r#"{"$serde_json::private::Number":"5"}"#), [No("v"); 3];
     }
 }
 
@@ -423,6 +483,8 @@ async fn unreadable<S: Store>(run: &mut Run<S>) {
 async fn records<S: Store>(run: &mut Run<S>) {
     types! {
         enum Steps { End, Next { step: Box<Steps> } }
+        enum Newtype { End, Next(Box<Newtype>) }
+        struct Tuple(u8, Option<Box<Tuple>>);
     }
     // The entity is level 1. A variant with fields takes two levels.
     let lists = |n| (1..n).fold(json!([]), |inner, _| json!([inner]));
@@ -434,12 +496,19 @@ async fn records<S: Store>(run: &mut Run<S>) {
     let in_lists = "v".to_owned() + &"[0]".repeat(95);
     let in_steps = "v".to_owned() + &".Next.step".repeat(47);
     let deep = No(&in_lists);
+    let newtypes = (0..96).fold(Newtype::End, |inner, _| Newtype::Next(Box::new(inner)));
+    let tuples = (0..95).fold(Tuple(1, None), |inner, _| Tuple(1, Some(Box::new(inner))));
+    let in_newtypes = "v".to_owned() + &".Next".repeat(95);
+    let in_tuples = "v".to_owned() + &"[1]".repeat(95);
     rows! { run:
         "96 levels" => lists(95), SAME;
         "97 levels" => lists(96), [deep; 3];
         "96 levels with variants" => [steps(47)], SAME;
         "97 levels with variants" => steps(48), [No(&in_steps); 3];
         "97 levels of raw JSON" => raw, [deep, No("v"), No("v")];
+        "97 levels with newtype variants" => newtypes, [No(&in_newtypes); 3];
+        "97 levels with tuple structs" => tuples, [No(&in_tuples); 3];
+        "200 lists beside each other" => vec![vec![1]; 200], SAME;
     }
 
     // The other part of the key is `P`.

@@ -120,7 +120,7 @@ Unlike Eloquent, no write replaces a change that it has not seen. `save` returns
 
 ### Values that a database cannot hold
 
-A write returns `Error::Unstorable` if the database could not give the entity back unchanged. Examples are NaN in JSON text and an integer above 2<sup>53</sup> − 1 on Cosmos DB. Nothing is sent, and calling again does not help. The error names the field and never quotes its value, but it can quote a map key.
+A write returns `Error::Unstorable` if the database could not give the entity back unchanged. Examples are NaN in JSON text and an integer above 2<sup>53</sup> − 1 on Cosmos DB. Nothing is sent, and calling again does not help. The error names the field, or `the record` or `the key` if no single field is the cause. It never quotes a value, but it can quote a map key.
 
 ```rust
 match repo.create(&game).await {

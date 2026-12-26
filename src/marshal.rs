@@ -106,12 +106,15 @@ impl Limits {
         key_bytes: 64,
         ..Self::MONGODB
     };
+    /// The most bytes of JSON text for the entity. The key and the other fields of a row come on top.
     pub const fn with_max_bytes(self, bytes: usize) -> Self {
         Self { bytes, ..self }
     }
+    /// The most bytes of partition and id together, without a separator.
     pub const fn with_max_key_bytes(self, key_bytes: usize) -> Self {
         Self { key_bytes, ..self }
     }
+    /// The smallest and the largest integer, also inside a `serde_json::Value`.
     pub const fn with_integers(self, min: i64, max: i64) -> Self {
         let integers = Some((min, max));
         Self { integers, ..self }
@@ -167,16 +170,19 @@ impl Limits {
 /// Turns an entity into what an adapter stores, and back.
 pub trait Marshaler {
     type Stored;
-    /// Fails with `Unstorable` unless `unmarshal` gives the entity back.
+    /// Fails with `Unstorable` unless `unmarshal` gives the entity back. Call `Limits::check` first,
+    /// because decoding alone does not notice that `Some(NaN)` became `None`. Then decode the stored
+    /// form and compare the key.
     fn marshal<T: Entity>(&self, value: &T) -> Result<Self::Stored>;
     fn unmarshal<T: Entity>(&self, stored: Self::Stored) -> Result<T>;
 }
 impl Limits {
     /// The last check of a write. A skipped field without a default would otherwise become a record
-    /// that nobody can read, replace or delete.
+    /// that nobody can read, replace or delete. `text` is the entity as JSON, whatever is stored.
     pub(crate) fn prove<T: Entity>(
         &self,
         value: &T,
+        text: &str,
         decoded: Result<T, impl fmt::Display>,
     ) -> Result<()> {
         let key = value.key()?;
@@ -189,9 +195,9 @@ impl Limits {
             });
         }
         let decoded = decoded.map_err(|e| {
-            // Errors are often logged, and most messages of Serde quote a value. These do not.
+            // Errors are often logged, and most messages of Serde quote a value. These two do not.
             let e = e.to_string();
-            let names = ["missing field `", "unknown field `", "duplicate field `"];
+            let names = ["missing field `", "duplicate field `"];
             let known = names.iter().any(|start| e.starts_with(start));
             let detail = if known {
                 &e
@@ -203,20 +209,86 @@ impl Limits {
         if decoded.key().ok() != Some(key) {
             return Err(whole("it would be read back with another key"));
         }
-        // Two flattened maps both take every entry, and then no longer pass as they are. An f32 in
-        // an untagged enum takes 1e300 as infinity.
-        let finite = Limits {
-            non_finite: false,
-            ..*self
+        // Two flattened maps both take every entry, and then no longer pass as they are.
+        self.walk(&decoded).map_err(|e| match e {
+            Error::Unstorable { path, reason } => Error::Unstorable {
+                path,
+                reason: format!("it would be read back as a value that is refused: {reason}"),
+            },
+            e => e,
+        })?;
+        // `Entity` does not require `PartialEq`, but what both write can be compared.
+        let encode = |t: &T| serde_json::to_string(t).map_err(encoding);
+        let again = encode(&decoded)?;
+        if again == text {
+            return Ok(());
+        }
+        let parse = |text: &str| {
+            let mut value = serde_json::from_str(text).map_err(encoding)?;
+            if self.cosmos_system {
+                with_cosmos_fields(&mut value);
+            }
+            Ok::<Value, Error>(value)
         };
-        let limits = if self.non_finite && finite.walk(value).is_err() {
-            self
-        } else {
-            &finite
-        };
-        limits
-            .walk(&decoded)
-            .map_err(|_| whole("it would be read back as a value that cannot be written again"))
+        let mut path = String::new();
+        // A type that encrypts with a random nonce never writes the same text twice.
+        if !changed(&parse(text)?, &parse(&again)?, &mut path) || encode(value)? != text {
+            return Ok(());
+        }
+        Err(Error::Unstorable {
+            path,
+            reason: "it would be read back as another value".into(),
+        })
+    }
+}
+/// Whether the second value lost or changed something. `path` then leads to the first such part.
+fn changed(a: &Value, b: &Value, path: &mut String) -> bool {
+    if a == b {
+        return false;
+    }
+    let back = path.len();
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.iter().any(|(name, a)| {
+                path.truncate(back);
+                push(path, name);
+                b.get(name).is_none_or(|b| changed(a, b, path))
+            }) || b.keys().any(|name| {
+                path.truncate(back);
+                push(path, name);
+                !a.contains_key(name)
+            })
+        }
+        _ if normal(a) == normal(b) => false,
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            a.iter().zip(b).enumerate().any(|(i, (a, b))| {
+                path.truncate(back);
+                let _ = write!(path, "[{i}]");
+                changed(a, b, path)
+            })
+        }
+        _ => true,
+    }
+}
+/// The value as text, without the notation of a number and the order of a list. A `HashSet` has none.
+fn normal(v: &Value) -> String {
+    let sorted = |mut parts: Vec<String>| {
+        parts.sort_unstable();
+        parts.join(",")
+    };
+    match v {
+        Value::Array(a) => format!("[{}]", sorted(a.iter().map(normal).collect())),
+        Value::Object(o) => {
+            let entry = |(name, v): (&String, _)| format!("{name:?}:{}", normal(v));
+            format!("{{{}}}", sorted(o.iter().map(entry).collect()))
+        }
+        Value::Number(n) => {
+            let text = n.to_string();
+            let (digits, exponent) = digits(&text);
+            let minus = text.starts_with('-') && !digits.is_empty();
+            format!("{}{digits}e{exponent}", if minus { "-" } else { "" })
+        }
+        v => v.to_string(),
     }
 }
 pub(crate) fn encoding(_: impl fmt::Display) -> Error {
@@ -224,15 +296,16 @@ pub(crate) fn encoding(_: impl fmt::Display) -> Error {
 }
 
 /// The entity as JSON text. Five of the seven stores keep this text as it is.
+#[derive(Clone, Copy, Debug)]
 pub struct JsonText(pub Limits);
 impl Marshaler for JsonText {
     type Stored = String;
     fn marshal<T: Entity>(&self, value: &T) -> Result<String> {
         let limits = self.0;
         let text = limits.text(value)?;
-        limits.prove(value, from_text(&text))?;
+        limits.prove(value, &text, from_text(&text))?;
         if limits.cosmos_system {
-            limits.prove(value, from_cosmos(&text))?;
+            limits.prove(value, &text, from_cosmos(&text))?;
         }
         Ok(text)
     }
@@ -357,6 +430,16 @@ fn twice(name: &str) -> Checked {
     refuse(format!("the name {name:?} occurs twice in one object"))
 }
 
+/// Adds a name to a path: `group.name`, or `group["other name"]`.
+fn push(path: &mut String, name: &str) {
+    let word = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let _ = match (word, path.len()) {
+        (false, _) => write!(path, "[{name:?}]"),
+        (true, 0) => write!(path, "{name}"),
+        (true, _) => write!(path, ".{name}"),
+    };
+}
+
 /// Walks a value the way an encoder does, and keeps nothing but the position.
 struct Check<'l> {
     limits: &'l Limits,
@@ -418,13 +501,7 @@ impl Check<'_> {
     }
     fn named(&mut self, name: &str, value: &(impl Serialize + ?Sized)) -> Checked {
         let back = self.path.len();
-        let plain =
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        let _ = match (plain, back) {
-            (false, _) => write!(self.path, "[{name:?}]"),
-            (true, 0) => write!(self.path, "{name}"),
-            (true, _) => write!(self.path, ".{name}"),
-        };
+        push(&mut self.path, name);
         self.name(name)?;
         value.serialize(&mut *self)?;
         self.path.truncate(back);
@@ -442,8 +519,8 @@ fn digits(text: &str) -> (String, i64) {
     if digits.is_empty() {
         return (digits, 0);
     }
-    // An exponent that does not fit cannot belong to a finite f64.
-    let exponent = exponent.parse().unwrap_or(i64::MAX / 2);
+    // An exponent that does not fit belongs to 0 or to a number beyond an f64.
+    let exponent = exponent.parse::<i32>().map_or(i64::MAX / 2, i64::from);
     (digits, exponent - part.len() as i64 + zeros)
 }
 
@@ -511,7 +588,12 @@ impl<'c, 'l> Parts<'c, 'l> {
                 refuse("`RawValue` is text, and the service stores no text")
             }
             Kind::Raw => {
-                let Ok(inner) = serde_json::from_str::<Value>(&key(value)?.0) else {
+                let text = key(value)?.0;
+                // With `arbitrary_precision`, a `Value` takes such a map as a number.
+                if text.contains("\"$serde_json::private::") {
+                    return refuse("serde_json reads a private name in it as another type");
+                }
+                let Ok(inner) = serde_json::from_str::<Value>(&text) else {
                     return refuse("serde_json cannot read this `RawValue`");
                 };
                 inner.serialize(&mut *self.check)
@@ -708,5 +790,16 @@ impl ser::SerializeMap for Parts<'_, '_> {
     }
     fn end(self) -> Checked {
         self.done()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// An older version stored such an integer on Cosmos DB. A write refuses it, so the table in
+    /// `tests/values` cannot have it.
+    #[test]
+    fn a_large_integer_of_an_old_record_stays_one() {
+        let id: i64 = super::from_parsed((1i64 << 60).into()).unwrap();
+        assert_eq!(id, 1 << 60);
     }
 }

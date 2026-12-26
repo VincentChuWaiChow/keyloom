@@ -502,6 +502,7 @@ mod bigtable {
             (answer(row(&[body, ("rev", b"\xff")], true)), "Corrupt"),
             (answer(row(&[("payload", b"{"), rev], true)), "Json"),
             (answer(row(&[("payload", b"{}"), rev], true)), "Json"),
+            (answer(row(&[("payload", b"\"\xff\""), rev], true)), "Json"),
             // An answer that stops early is neither a record nor a missing one.
             (answer(row(&[body, rev], false)), "Storage"),
             (
