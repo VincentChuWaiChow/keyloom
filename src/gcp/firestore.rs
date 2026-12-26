@@ -11,7 +11,7 @@ use gcloud_sdk::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use tonic::{Code, Status};
+use tonic::Code;
 
 /// Enterprise edition stores documents of up to 16 MiB. The client's default of 4 MB would accept
 /// writes it cannot read back.
@@ -53,11 +53,17 @@ impl Firestore {
         let (database, collection) = (&self.database, &self.collection);
         format!("{database}/documents/{collection}/{}", document_id(k))
     }
+    /// Commits only if the document still has the version `expected`, or if None, does not exist.
     async fn commit(
         &self,
+        k: &Key,
         operation: Operation,
-        condition: ConditionType,
-    ) -> std::result::Result<(), Status> {
+        expected: Option<&Timestamp>,
+    ) -> Result<Option<Timestamp>> {
+        let condition = match expected {
+            None => ConditionType::Exists(false),
+            Some(v) => ConditionType::UpdateTime(*v),
+        };
         let request = CommitRequest {
             database: self.database.clone(),
             writes: vec![Write {
@@ -69,20 +75,34 @@ impl Firestore {
             }],
             ..Default::default()
         };
-        self.client.get().commit(request).await.map(|_| ())
-    }
-    /// Commits only if the document still has the version `v`.
-    async fn commit_at(&self, k: &Key, operation: Operation, v: &Timestamp) -> Result<()> {
-        let Err(s) = self.commit(operation, ConditionType::UpdateTime(*v)).await else {
-            return Ok(());
-        };
-        match s.code() {
-            // A missing database or an unavailable encryption key gives the same codes as a stale
-            // token. Only a stale token still allows a read.
-            Code::FailedPrecondition | Code::NotFound => {
-                Err(self.find(k).await.err().unwrap_or(Error::Conflict))
+        const ATTEMPTS: u32 = 5;
+        let mut attempts = 1;
+        loop {
+            let s = match self.client.get().commit(request.clone()).await {
+                Ok(r) => {
+                    let result = r.get_ref().write_results.first();
+                    return Ok(result.and_then(|w| w.update_time));
+                }
+                Err(s) => s,
+            };
+            match (s.code(), expected) {
+                (Code::AlreadyExists, None) => return Err(Error::Conflict),
+                // A missing database or an unavailable encryption key gives the same codes as a
+                // stale token. Only a stale token still allows a read.
+                (Code::FailedPrecondition | Code::NotFound, Some(_)) => {
+                    return Err(self.find(k).await.err().unwrap_or(Error::Conflict));
+                }
+                // The commit lost to other writers and was not stored. A read shows whether the
+                // condition still holds. Never send a commit again after another code.
+                (Code::Aborted, _) if attempts < ATTEMPTS => {
+                    let current = self.find(k).await?.map(|d| d.update_time);
+                    if current != expected.map(|v| Some(*v)) {
+                        return Err(Error::Conflict);
+                    }
+                    attempts += 1;
+                }
+                _ => return Err(Error::storage(s)),
             }
-            _ => Err(Error::storage(s)),
         }
     }
     async fn find(&self, k: &Key) -> Result<Option<Document>> {
@@ -124,7 +144,7 @@ impl<T: Entity> Backend<T> for Firestore {
         let v = document.update_time.ok_or(Error::Corrupt)?;
         Ok(Some((serde_json::from_str(&body)?, v)))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<Timestamp> {
         let document = Operation::Update(Document {
             name: self.name(k),
             fields: HashMap::from([
@@ -135,19 +155,13 @@ impl<T: Entity> Backend<T> for Firestore {
             ]),
             ..Default::default()
         });
-        match expected {
-            None => self
-                .commit(document, ConditionType::Exists(false))
-                .await
-                .map_err(|s| match s.code() {
-                    Code::AlreadyExists => Error::Conflict,
-                    _ => Error::storage(s),
-                }),
-            Some(v) => self.commit_at(k, document, v).await,
-        }
+        let t = self.commit(k, document, expected).await?;
+        t.ok_or_else(|| Error::storage(std::io::Error::other("stored, no version in the response")))
     }
     async fn remove(&self, k: &Key, v: &Timestamp) -> Result<()> {
-        self.commit_at(k, Operation::Delete(self.name(k)), v).await
+        self.commit(k, Operation::Delete(self.name(k)), Some(v))
+            .await?;
+        Ok(())
     }
 }
 

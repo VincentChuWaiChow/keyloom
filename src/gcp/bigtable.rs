@@ -172,9 +172,10 @@ impl<T: Entity> Backend<T> for Bigtable {
         let (body, rev) = body.zip(rev).ok_or(Error::Corrupt)?;
         Ok(Some((serde_json::from_slice(&body)?, rev)))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
+        let version = nonce();
         let payload = self.set(PAYLOAD, serde_json::to_vec(t)?);
-        let rev = self.set(REV, nonce().into_bytes());
+        let rev = self.set(REV, version.clone().into_bytes());
         let written = match expected {
             None => {
                 let exists = chain([self.owned(), Filter::CellsPerRowLimitFilter(1)]);
@@ -187,7 +188,7 @@ impl<T: Entity> Backend<T> for Bigtable {
                     .await?
             }
         };
-        written.then_some(()).ok_or(Error::Conflict)
+        written.then_some(version).ok_or(Error::Conflict)
     }
     async fn remove(&self, k: &Key, v: &String) -> Result<()> {
         self.check_and_mutate(k, self.current(v), vec![self.clear()], vec![])

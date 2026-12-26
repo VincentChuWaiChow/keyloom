@@ -154,8 +154,8 @@ fn adapter(config: Builder) -> Dynamo<Match> {
 async fn mutate(db: &Dynamo<Match>, operation: &str, value: &Match) -> Result<()> {
     let (key, rev) = (value.key()?, "r1".to_owned());
     match operation {
-        "create" => db.write(&key, value, None).await,
-        "replace" => db.write(&key, value, Some(&rev)).await,
+        "create" => db.write(&key, value, None).await.map(drop),
+        "replace" => db.write(&key, value, Some(&rev)).await.map(drop),
         _ => db.remove(&key, &rev).await,
     }
 }
@@ -197,6 +197,41 @@ async fn lost_answer_to_a_committed_write_is_not_a_conflict() {
                 "{operation}, {faults:?}: not committed"
             );
         }
+    }
+}
+
+/// A read after the write could return the version of another client's write.
+#[tokio::test]
+async fn write_takes_its_version_from_the_answer() -> Result<()> {
+    let table = Table::new(None, None);
+    let repo = Repository::new(adapter(quick(serve(&table))));
+    let mut item = repo.first_or_new(sample()).await?;
+    repo.save(&mut item).await?;
+    repo.save(&mut item).await?;
+    assert_eq!(table.lock().unwrap().requests, 3, "a read and two writes");
+    Ok(())
+}
+
+/// The rejected resend must not start another round, which would apply the change again.
+#[tokio::test]
+async fn lost_answer_ends_an_update_or_create() {
+    for before in [None, Some(stored("r1"))] {
+        let table = Table::new(before, None);
+        let repo = Repository::new(adapter(quick(serve(&table))));
+        // The change runs between the read and the write, so the fault hits the write.
+        let change = |m: &mut Match| {
+            m.score += 1;
+            table.lock().unwrap().faults.push_back(Fault::Lost);
+        };
+        let result = repo.update_or_create(sample(), change).await.map(drop);
+        assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
+        assert_eq!(
+            table.lock().unwrap().requests,
+            3,
+            "a read, a write, a resend"
+        );
+        let row = repo.first_or_fail(&sample().key().unwrap()).await.unwrap();
+        assert_eq!(row.value.score, 1);
     }
 }
 

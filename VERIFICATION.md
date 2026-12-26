@@ -113,6 +113,23 @@ cargo test --locked --all-features --test failures
 cargo test --locked --all-features --test failures -- --include-ignored
 ```
 
+## Eloquent-style methods
+
+25 December 2026 · Rust 1.100.1 · Linux x86-64 · the images pinned in [compose.yaml](compose.yaml) and [compose.floci.yaml](compose.floci.yaml)
+
+These runs cover KL-13, the version that `Backend::write` returns, and how the Firestore adapter handles `ABORTED`.
+
+| Check | Result |
+|---|---|
+| `bash scripts/test-local.sh`, all six databases | 22 passed, none ignored. Each contract calls the five methods, then lets eight clients use `first_or_create` and `update_or_create` on one key at the same time. |
+| `bash scripts/test-local.sh floci` | 18 passed, none ignored. |
+| `cargo test --locked --all-features --test failures -- --include-ignored` | 22 passed. This adds five tests that need no database to those under [Failure semantics](#failure-semantics). |
+| `tests/eloquent.rs`, no database | 7 passed. One test runs every sequence of five events around a call, such as a lost answer or a write by another client. |
+| `cargo test --locked`, default features | Passed, including both documentation tests. |
+| Records written by commit `da2ad5f` and by this version | On each of the six databases, both versions read, replaced and deleted each other's record, and rejected each other's stale tokens. A separate program checked this once. It is not in the repository. |
+
+Not tested: any managed service, a Cosmos DB partition split, merge or migration, and how long managed Firestore takes to abort a commit.
+
 ## How to interpret the evidence
 
 The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. On 18 December the source modules under `src/` matched the input byte for byte. They have moved and changed since. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.

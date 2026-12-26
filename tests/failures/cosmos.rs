@@ -272,6 +272,53 @@ async fn own_commit_is_not_a_conflict() -> Result<()> {
     Ok(())
 }
 
+/// A read after the write could return the version of another client's write.
+#[tokio::test]
+async fn write_takes_its_version_from_the_answer() -> Result<()> {
+    let account = Account::default();
+    let repo = account.repo(PATIENT).await;
+    let mut item = repo.first_or_new(sample()).await?;
+    repo.save(&mut item).await?;
+    repo.save(&mut item).await?;
+    assert_eq!(account.state().requests, 3, "a read and two writes");
+    Ok(())
+}
+
+/// The rejected resend must not start another round, which would apply the change again.
+#[tokio::test]
+async fn lost_answer_ends_an_update_or_create() -> Result<()> {
+    let account = Account::default();
+    let repo = account.repo(PATIENT).await;
+    for write in [Create, Replace] {
+        account.state().row = None;
+        write.prepare(&repo).await;
+        // The change runs between the read and the write, so the fault hits the write.
+        let change = |m: &mut Match| {
+            m.score += 1;
+            account.state().faults = [Committed(Loss::Closed)].into();
+        };
+        let result = repo.update_or_create(sample(), change).await.map(drop);
+        assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
+        assert!(account.state().faults.is_empty());
+        assert_eq!(score(&repo).await?, Some(1), "{write:?}");
+    }
+    Ok(())
+}
+
+/// The write is stored, so a conflict would be wrong. Nobody can use the record without a reload.
+#[tokio::test]
+async fn stored_write_without_an_etag_is_a_storage_error() -> Result<()> {
+    let account = Account::default();
+    let repo = account.repo(PATIENT).await;
+    for write in [Create, Replace] {
+        let bare = Committed(Loss::Status(200));
+        let result = attempt(&account, &repo, write, &[bare]).await;
+        assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
+        assert_eq!(score(&repo).await?, write.score(true));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn own_commit_before_a_timeout_is_not_a_conflict() -> Result<()> {
     let account = Account::default();
