@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, fmt::Debug};
 
 #[cfg(feature = "mongo")]
 mod bson;
+mod compare;
 mod databases;
 mod table;
 

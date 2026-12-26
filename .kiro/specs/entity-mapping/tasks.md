@@ -53,7 +53,7 @@ Three pull requests. Marshalling comes first, because it stops new records from 
 - [x] 4. Update the documents for this part of the [table in the design](design.md#changes-to-the-documents): KL-01 (marshalling), KL-02, KL-05, KL-06 (`Unstorable`), the values in the ownership table, the new KL-14 with its row in the acceptance table, a decision record, `README.md`, `docs/Local-Development.md` and `VERIFICATION.md`
   - _Requirements: 6.8, 11.3, 11.4, 11.6_
 
-- [ ] 5. Checkpoint: review and open pull request 1
+- [x] 5. Checkpoint: review and open pull request 1
   - Run rustfmt, Clippy with warnings denied for every feature, the default and all-features tests, the tournament example, and the Docker tests for all six databases and Floci
   - Review the finished diff with independent reviewers and fix what they find
   - Name the source-level breaks and the newly refused values in the description
