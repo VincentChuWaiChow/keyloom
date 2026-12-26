@@ -52,7 +52,7 @@ The trait change comes first, because every method depends on it. Tests for all 
     - _Requirements: 4.3, 4.4, 5.3, 8.3, 8.6_
   - [x] 5.5 Lose the answer to a write inside `update_or_create` on DynamoDB and Cosmos DB in `tests/failures/`
     - _Requirements: 7.1_
-  - [x] 5.6 Accept a write without sending a token, from the scripted Cosmos DB account in `tests/failures/cosmos.rs` and the scripted Firestore server in `tests/gcp/`
+  - [x] 5.6 Accept a write without sending a token, from the scripted Cosmos DB account in `tests/failures/cosmos.rs` and the scripted Firestore server in `tests/failures/gcp.rs`
     - _Requirements: 7.2, 8.2_
   - [x] 5.7 Show that a closure that assigns to a captured variable does not compile, and use an entity without `Clone` or `Default` in the tests
     - _Requirements: 5.8, 8.4_
@@ -71,7 +71,7 @@ The trait change comes first, because every method depends on it. Tests for all 
 
 - [x] 7. Final checkpoint
   - Run rustfmt, Clippy with warnings denied, the default and all-features tests, the tournament example, and the Docker tests for all six databases and Floci
-  - With DynamoDB Local and the Cosmos DB emulator running, also run `cargo test --locked --all-features --test failures -- --include-ignored`. The Docker script does not run these tests.
+  - With DynamoDB Local and the Cosmos DB emulator running, also run `cargo test --locked --all-features --test failures -- --include-ignored`. The Docker script did not run these tests at that time.
   - Review the finished diff with independent reviewers and fix what they find
   - Open the pull request, with the three source-level breaks in its description
   - _Requirements: 9.2, 9.3_

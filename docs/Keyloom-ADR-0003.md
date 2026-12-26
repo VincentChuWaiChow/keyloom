@@ -46,7 +46,7 @@ The Bigtable adapter does not use the `read_rows` method of `bigtable_rs` 0.5.0.
 
 The cost is that Firestore's `ABORTED`, which means contention, also reached the caller as `Storage`. [ADR-0004](Keyloom-ADR-0004.md) changed this: the adapter reads the document after an aborted commit, and sends the commit again only if its condition still holds.
 
-Firestore also answers a missing database or an unavailable encryption key with the codes of a stale token. When it rejects a replace or delete, the adapter therefore reads the document once and reports `Conflict` only if that read works.
+Firestore also answers a missing database or an unavailable encryption key with the codes of a stale token. When it rejects a replace or delete, the adapter therefore reads the document once. It reports `Conflict` only if that read works and does not find the caller's version.
 
 ### Local emulators
 

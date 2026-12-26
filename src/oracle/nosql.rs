@@ -22,12 +22,14 @@ impl<T: Entity> Backend<T> for OracleNosql {
             .execute(&self.handle)
             .await
             .map_err(Error::storage)?;
-        let Some(data) = r.row() else { return Ok(None) };
+        let (data, version) = match (r.row(), r.version()) {
+            (None, None) => return Ok(None),
+            // With an empty version the SDK would send an unconditional put or delete.
+            (Some(data), Some(version)) if !version.is_empty() => (data, version),
+            _ => return Err(Error::Corrupt),
+        };
         let body = data.get_string("payload").ok_or(Error::Corrupt)?;
-        Ok(Some((
-            serde_json::from_str(&body)?,
-            r.version().ok_or(Error::Corrupt)?.clone(),
-        )))
+        Ok(Some((serde_json::from_str(&body)?, version.clone())))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Version>) -> Result<Version> {
         let req =
@@ -37,7 +39,14 @@ impl<T: Entity> Backend<T> for OracleNosql {
             None => req.if_absent(),
         };
         let res = req.execute(&self.handle).await.map_err(Error::storage)?;
-        res.version().cloned().ok_or(Error::Conflict)
+        match res.version() {
+            // The row is stored, but see `read` for what the SDK does with an empty version.
+            Some(v) if v.is_empty() => Err(Error::storage(std::io::Error::other(
+                "stored, no version in the response",
+            ))),
+            Some(v) => Ok(v.clone()),
+            None => Err(Error::Conflict),
+        }
     }
     async fn remove(&self, k: &Key, v: &Version) -> Result<()> {
         let result = DeleteRequest::new(&self.table, row(k))

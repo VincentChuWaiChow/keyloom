@@ -314,7 +314,7 @@ This spec stays in `.kiro/specs/` as the record of the reasons.
 | Every database | The shared contract calls all five methods with one probe key and removes its record. It checks altered keys, unsaved snapshots in `replace` and `delete`, and two saves without a read. | `tests/support/mod.rs`, run by each adapter's existing contract test and by `examples/verify_managed.rs` |
 | Contention on every database | Eight clients call `first_or_create`, then `update_or_create`, on one key at the same time. All calls succeed, and the count is right. | `tests/support/mod.rs`, local databases only |
 | Lost answers | `update_or_create` with a lost response returns `Storage` after one read and one write through the `Backend` trait, and the counter goes up by one. The SDK itself may send that write more than once. | `tests/failures/`, DynamoDB and Cosmos DB |
-| Missing token | Cosmos DB and Firestore accept a write and send no token. The result is `Storage`, and no other request follows. | `tests/failures/cosmos.rs`, `tests/gcp/` |
+| Missing token | Cosmos DB and Firestore accept a write and send no token. The result is `Storage`, and no other request follows. | `tests/failures/cosmos.rs`, `tests/failures/gcp.rs` |
 | Compile-time rules | A `compile_fail` documentation test shows that a closure that assigns to a captured variable is rejected. An entity without `Clone` is used in the tests. | `src/lib.rs`, `tests/eloquent.rs` |
 
 Running every short sequence needs no new dependency and gives the same failure every time. That is why this spec does not add a property-testing crate.

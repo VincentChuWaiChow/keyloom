@@ -10,13 +10,15 @@ if (( $# > 1 )); then usage >&2; exit 2; fi
 choice=${1:-all}
 services=()
 compose_file=compose.yaml
+tests=(--test contract --test failures)
 # Set on every path so an inherited value cannot redirect a run.
 export KEYLOOM_TEST_TARGET=vendor
 case "$choice" in
     all) features=dynamodb,cosmos-emulator,firestore,bigtable-emulator,oracle,mongo ;;
     cosmos|bigtable) features="$choice-emulator"; services=("$choice") ;;
     dynamodb|firestore|oracle|mongo) features="$choice"; services=("$choice") ;;
-    floci) features=dynamodb,cosmos-emulator,firestore,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci ;;
+    # The failure tests know only the vendor addresses.
+    floci) features=dynamodb,cosmos-emulator,firestore,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci; tests=(--test contract) ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -30,5 +32,5 @@ if ! "${compose[@]}" up --detach --wait --wait-timeout 240 ${services[@]+"${serv
     echo "Startup failed. Check docker compose -f $compose_file logs --tail 80 in the project root." >&2
     exit 1
 fi
-# Feature gates in tests/contract.rs select only the requested backends.
-cargo test --locked --features "$features" --test contract -- --include-ignored
+# Feature gates in the tests select only the requested backends.
+cargo test --locked --features "$features" "${tests[@]}" -- --include-ignored
