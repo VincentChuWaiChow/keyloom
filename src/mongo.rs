@@ -28,8 +28,9 @@ fn plain(b: &mut Bson) {
         Bson::Array(a) => a.iter_mut().for_each(plain),
         Bson::Document(d) => {
             let number = d.get_str(NUMBER).ok().and_then(|n| {
-                let integer = n.parse().map(Bson::Int64);
-                integer.or_else(|_| n.parse().map(Bson::Double)).ok()
+                // Other builds parse -0 as a float.
+                let integer = n.parse().ok().filter(|_| n != "-0").map(Bson::Int64);
+                integer.or_else(|| n.parse().ok().map(Bson::Double))
             });
             match number {
                 Some(n) => *b = n,

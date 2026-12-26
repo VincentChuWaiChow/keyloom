@@ -29,10 +29,10 @@ The second part fixes defects that exist today. On 25 December 2026, 148 difficu
 
 Entities, stored records and hand-built adapters otherwise stay as they are. The mapping is optional.
 
-### What Vince decides
+### What Vince decided
 
-1. Whether DynamoDB can also store typed attributes, as PHP does ([Requirement 13](#requirement-13-typed-attributes-on-dynamodb)). The recommendation is to keep JSON text and to allow typed attributes per table.
-2. Whether the newly refused values and the default of 64 bytes for an Oracle key are acceptable. The recommendation is yes, because the alternative is a failure in production.
+1. DynamoDB keeps JSON text by default, and a table can opt in to typed attributes, as PHP writes them ([Requirement 13](#requirement-13-typed-attributes-on-dynamodb)). Decided on 26 December 2026.
+2. The newly refused values and the default of 64 bytes for an Oracle key are part of the spec, which Vince merged on 26 December 2026.
 
 ### Relation to other work
 
@@ -195,7 +195,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 2. THE existing implementations of `Entity` SHALL compile unchanged.
 3. THE pull requests SHALL name every source-level break in their descriptions.
 4. IF a value that is accepted today is refused in the future, THEN the [design](design.md#newly-refused-values) SHALL list it with the reason.
-5. IF a stored record holds a value that is newly refused, THEN a read and a `delete` SHALL work as before, and `replace` SHALL return a local refusal.
+5. IF a stored record holds a value that is newly refused, THEN a read and a `delete` SHALL work as before, and `replace` SHALL return a local refusal, except where the [design](design.md#accepted-changes) names another result.
 6. WHEN the code is merged, `docs/Keyloom-Specification.md` SHALL describe it in the same pull request, and a decision record SHALL state the reasons.
 
 ### Requirement 12: Add a database without changing Keyloom
@@ -210,7 +210,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 
 ### Requirement 13: Typed attributes on DynamoDB
 
-**Waiting for Vince's decision. No other requirement depends on this one.**
+**Vince chose this on 26 December 2026. No other requirement depends on it.**
 
 **User Story:** As a DynamoDB user, I want the option to store fields as typed attributes, as PHP's `Marshaler` does, so that the AWS console and other tools can read them.
 

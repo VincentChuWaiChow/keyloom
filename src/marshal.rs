@@ -203,8 +203,19 @@ impl Limits {
         if decoded.key().ok() != Some(key) {
             return Err(whole("it would be read back with another key"));
         }
-        // Two flattened maps both take every entry, and then no longer pass as they are.
-        self.walk(&decoded)
+        // Two flattened maps both take every entry, and then no longer pass as they are. An f32 in
+        // an untagged enum takes 1e300 as infinity.
+        let finite = Limits {
+            non_finite: false,
+            ..*self
+        };
+        let limits = if self.non_finite && finite.walk(value).is_err() {
+            self
+        } else {
+            &finite
+        };
+        limits
+            .walk(&decoded)
             .map_err(|_| whole("it would be read back as a value that cannot be written again"))
     }
 }
@@ -240,16 +251,21 @@ fn from_text<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
     if !*ARBITRARY_PRECISION {
         return serde_json::from_str(text);
     }
-    let mut value: Value = serde_json::from_str(text)?;
+    // A `Value` takes neither more than 127 levels, even in a `RawValue`, nor a private name.
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return serde_json::from_str(text);
+    };
     // An f32 is written as 1.5e14 and an f64 as 150000000000000.0. Only the second form is handed
     // out as a number, so the notation changes here, and never the number.
     // An integer beyond 64 bits stays one, because a u128 does not accept a float.
     each_number(&mut value, &|n| {
-        if !n.to_string().contains(['.', 'e', 'E']) {
+        // Other builds parse -0 as a float too.
+        let text = n.to_string();
+        if text != "-0" && !text.contains(['.', 'e', 'E']) {
             return None;
         }
-        let f = float(n)?;
-        (digits(&f.to_string()) == digits(&n.to_string())).then_some(f)
+        let f = serde_json::Number::from_f64(n.as_f64()?)?;
+        (digits(&f.to_string()) == digits(&text)).then_some(f)
     });
     // The buffer behind tagged, untagged and flattened types takes no integer beyond 64 bits. The
     // parser hands such a number out as a map, and a `Value` accepts that.
@@ -488,13 +504,16 @@ impl<'c, 'l> Parts<'c, 'l> {
         match self.kind {
             Kind::Plain => self.check.named(name, value),
             Kind::Bson if name == "$scope" => value.serialize(&mut *self.check),
-            Kind::Bson => Ok(()),
+            Kind::Bson if name.starts_with('$') => Ok(()),
+            Kind::Bson => self.check.named(name, value),
             Kind::Number => self.check.number(&key(value)?.0),
             Kind::Raw if self.check.limits.parsed => {
                 refuse("`RawValue` is text, and the service stores no text")
             }
             Kind::Raw => {
-                let inner: Value = serde_json::from_str(&key(value)?.0).map_err(Refusal::custom)?;
+                let Ok(inner) = serde_json::from_str::<Value>(&key(value)?.0) else {
+                    return refuse("serde_json cannot read this `RawValue`");
+                };
                 inner.serialize(&mut *self.check)
             }
         }
