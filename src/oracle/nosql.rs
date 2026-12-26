@@ -9,7 +9,7 @@ use oracle_nosql_rust_sdk::{
 };
 
 /// The cloud service limits the primary key. The size of a row depends on the server.
-/// <https://docs.oracle.com/en-us/iaas/nosql-database/doc/service-limits.html>
+/// <https://docs.oracle.com/en/cloud/paas/nosql-cloud/dtddt/oracle-nosql-database-cloud-service-limits.html>
 const CLOUD: Limits = Limits::TEXT.with_max_key_bytes(64);
 pub struct OracleNosql {
     handle: Handle,

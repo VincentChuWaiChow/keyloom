@@ -11,7 +11,7 @@ Applications use one typed interface to create, retrieve, replace and delete a s
 | Layer | Responsibility |
 |---|---|
 | Application | Authorization, tenant isolation, immutable identity, query design, retries other than those of KL-13, deadlines and reconciliation |
-| `keyloom` | Key validation, snapshot identity checks, typed repository, the bounded retry after a conflict in KL-13, deterministic key helpers |
+| `keyloom` | Key validation, the check that a database can store a value (KL-14), snapshot identity checks, typed repository, the bounded retry after a conflict in KL-13, deterministic key helpers |
 | Backend | Encoding, atomic conditional mutations, read options and error translation |
 | Deployment | Credentials, network access, tables, indexes, capacity, backups and migrations |
 
@@ -21,9 +21,9 @@ The crate has no query language, cross-cloud transaction, automatic index provis
 
 ## 2. Public Rust contract
 
-**KL-01 · Packaging.** Both the Cargo package and Rust import are `keyloom`. The default feature set includes the memory backend and key helpers with no cloud SDK. Adapters live in `keyloom::<provider>::<database>` and are enabled one at a time with `dynamodb`, `cosmos`, `firestore`, `bigtable`, `oracle-nosql` or `mongo`. The features `aws`, `azure`, `gcp` and `oracle` enable every adapter of that provider. `mongo` is a protocol, not a provider, and stays at the crate root. The `cosmos-emulator` and `bigtable-emulator` features add test support. The `managed` feature builds all adapters for the opt-in verification example. Publishing is disabled.
+**KL-01 · Packaging.** Both the Cargo package and Rust import are `keyloom`. The default feature set includes the memory backend, the key helpers and the marshalling rules of KL-14, with no cloud SDK. Adapters live in `keyloom::<provider>::<database>` and are enabled one at a time with `dynamodb`, `cosmos`, `firestore`, `bigtable`, `oracle-nosql` or `mongo`. The features `aws`, `azure`, `gcp` and `oracle` enable every adapter of that provider. `mongo` is a protocol, not a provider, and stays at the crate root. The `cosmos-emulator` and `bigtable-emulator` features add test support. The `managed` feature builds all adapters for the opt-in verification example. Publishing is disabled.
 
-**KL-02 · Identity.** An entity implements `Serialize + DeserializeOwned + Send + Sync` and returns `Result<Key>` from `key(&self)`. The key is the ordered pair `(partition, id)`. Each component must contain 1–128 bytes from `A-Z a-z 0-9 . _ -`. Values are case-sensitive. Empty values, spaces, delimiter characters and non-ASCII bytes fail with `InvalidKey`. Display names belong in the payload. Tenant-local identifiers must include an unambiguous scope or use separately authorized storage.
+**KL-02 · Identity.** An entity implements `Serialize + DeserializeOwned + Send + Sync` and returns `Result<Key>` from `key(&self)`. The key is the ordered pair `(partition, id)`. Each component must contain 1–128 bytes from `A-Z a-z 0-9 . _ -`. A service can hold less: Oracle NoSQL takes 64 bytes for both together by default, see KL-14. Values are case-sensitive. Empty values, spaces, delimiter characters and non-ASCII bytes fail with `InvalidKey`. Display names belong in the payload. Tenant-local identifiers must include an unambiguous scope or use separately authorized storage.
 
 **KL-03 · Repository.** Construct `Repository::<T, _>::new(backend)`. All operations are asynchronous. A snapshot exposes its value for editing and keeps the source key and version private. KL-13 defines the methods that combine these four.
 
@@ -105,7 +105,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 ## 3. Storage and failure semantics
 
-**KL-05 · Adapter mapping.** Preserve both key components and the entity payload. Applications own schema evolution. An old reader performing a full replacement can drop newer fields. Use dedicated collections and test compatibility before deploying mixed versions.
+**KL-05 · Adapter mapping.** Preserve both key components and the entity payload. Applications own schema evolution. An old reader performing a full replacement can drop newer fields. Use dedicated collections and test compatibility before deploying mixed versions. KL-14 says which values each backend can store.
 
 | Backend | Physical representation | Version guard | Read behavior |
 |---|---|---|---|
@@ -119,11 +119,56 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 A candidate TencentDB deployment uses the MongoDB adapter. Check its server version, topology, TLS, shard key, unique constraints and write concern against the real endpoint. Matching a local MongoDB test is insufficient evidence for TencentDB. The driver can resend a write. After a lost response it does so only when the server advertises retryable writes. Set `retryWrites=false` unless the server is known to recognize the repeat. Otherwise a committed write can be reported as `Conflict`.
 
-**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. The JSON path uses `Json` for serialization errors. Other provider and codec failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed, that an unsaved snapshot was passed to `replace` or `delete`, or that a method of KL-13 lost eight rounds. `NotFound` comes only from `first_or_fail`. A stored write whose response has no version returns `Storage`. `Error` is `non_exhaustive`. The DynamoDB and Cosmos SDKs can resend a mutation after an attempt without a definite answer. When a later attempt is then rejected, both adapters return `Storage`, because the earlier attempt may have committed. The Cosmos driver 1.0.0 hides the earlier attempt if a partition split, merge or migration interrupts its retries. A `Conflict` can then still be the caller's own write. The Oracle, Firestore and Bigtable clients send a mutation once. After `ABORTED`, the Firestore adapter can send it again, see [ADR-0004](Keyloom-ADR-0004.md). The MongoDB adapter cannot see a resend and relies on the server recognizing the repeat.
+**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. A value that cannot be encoded, or that the database could not give back unchanged, returns `Unstorable` on every backend, and nothing is sent. Calling again does not help. KL-14 has the rules. A stored payload that cannot be decoded returns `Json` where it is JSON text, and `Storage` on Cosmos DB and MongoDB. The underlying error of both can quote a stored value. Other provider failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed, that an unsaved snapshot was passed to `replace` or `delete`, or that a method of KL-13 lost eight rounds. `NotFound` comes only from `first_or_fail`. A stored write whose response has no version returns `Storage`. `Error` is `non_exhaustive`. The DynamoDB and Cosmos SDKs can resend a mutation after an attempt without a definite answer. When a later attempt is then rejected, both adapters return `Storage`, because the earlier attempt may have committed. The Cosmos driver 1.0.0 hides the earlier attempt if a partition split, merge or migration interrupts its retries. A `Conflict` can then still be the caller's own write. The Oracle, Firestore and Bigtable clients send a mutation once. After `ABORTED`, the Firestore adapter can send it again, see [ADR-0004](Keyloom-ADR-0004.md). The MongoDB adapter cannot see a resend and relies on the server recognizing the repeat.
 
 If the caller drops a call, for example through a timeout around it, the outcome is unknown too.
 
 Do not retry a business mutation blindly after a timeout. Read back using a stable operation ID where the domain supplies one. Reconcile before applying another change. For Cosmos, check container existence and permissions independently because the adapter maps point-read HTTP 404 to absence. The host must redact provider diagnostics, tokens, credentials and sensitive keys.
+
+**KL-14 · Marshalling.** Marshalling turns an entity into its stored form, and back. A write is either stored so that it reads back as the same value, apart from the changes listed below, or it returns `Unstorable` and sends nothing. Keyloom never drops, rounds or replaces a value to make it fit. Every `create`, `replace` and `save`, and every write inside the other methods of KL-13, does the following before the request.
+
+1. **Check.** Every part of the entity is compared with the limits of the service.
+2. **Encode and measure.** The record and its key must not be larger than the service allows.
+3. **Decode.** The encoded form must decode into the entity type. The result must have the same key and pass the check again. This finds a skipped field without a default, for example.
+
+`Unstorable` has a `path`, such as `group.scores[3]`, `the record` or `the key`, and a `reason`. Neither contains a field value. Both can contain a map key, so do not use secrets or personal data as map keys.
+
+| Rule | JSON text: Memory, DynamoDB, Firestore, Bigtable, Oracle NoSQL | Cosmos DB | MongoDB |
+|---|---|---|---|
+| NaN and infinity | Refused | Refused | Stored |
+| Integers | Every size | −(2<sup>53</sup> − 1) to 2<sup>53</sup> − 1, because Microsoft documents every number as an IEEE 754 double | The range of `i64`. The types `i128` and `u128` are refused |
+| Numbers inside a `serde_json::Value` | Within the range of an `f64` | The rule for integers, and no more digits than an `f64` holds | As on Cosmos DB, with integers in the range of `i64` |
+| Map keys | Strings, integers, floats and booleans | Strings and integers | Strings without NUL |
+| A name that occurs twice in one object | Refused | Refused | Refused |
+| Reserved names | Map keys that start with `$serde_json::private::` | The same. Also the map keys `_etag`, `_rid`, `_self` and `_ts`. Struct fields may have these four names, with the exceptions in the [design](../.kiro/specs/entity-mapping/design.md#newly-refused-values) | The same as for JSON text. Also the names of MongoDB Extended JSON, such as `$oid`, in maps and as fields. Field types of the `bson` crate, such as `ObjectId`, still work |
+| `serde_json::value::RawValue` | Stored | Refused | Refused |
+| Levels of objects and lists, with the entity as level 1 | 96 | 96 | 96 |
+| Largest record | DynamoDB: 409,600 bytes for the item, [counted with its attribute names](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CapacityUnitCalculations.html). Bigtable: 104,857,600 bytes for the payload, the [limit of one cell](https://docs.cloud.google.com/bigtable/quotas#limits-data-size). Firestore and Oracle NoSQL: the service decides. Memory: no limit | 2,097,152 bytes for the row as JSON text | 16,777,216 bytes for the document |
+| Longest key, both parts together | Oracle NoSQL: 64 bytes, the [limit of the cloud service](https://docs.oracle.com/en/cloud/paas/nosql-cloud/dtddt/oracle-nosql-database-cloud-service-limits.html). `OracleNosql::with_limits` changes it. The others: KL-02 | KL-02 | KL-02 |
+
+`Limits::PORTABLE` combines the strictest rules, with 408,576 bytes for the payload and 64 bytes for the key. `Limits::PORTABLE.check(&entity)` runs all steps without a database. The in-memory backend applies only the rules for JSON text.
+
+These values are accepted and read back changed.
+
+| Value | Reads back as | Where |
+|---|---|---|
+| Two values that a type writes in the same way, such as `Some(None)` and `None`, or a skipped field and its default | The one that its `Deserialize` picks | Everywhere |
+| `-0.0` | `0.0` | Cosmos DB |
+| A whole float such as `1.0` inside a `serde_json::Value`, a `bson::Bson` or an untagged enum with an integer variant | `1` | Cosmos DB |
+| `Bson::Int64` that fits 32 bits | `Bson::Int32` | Cosmos DB and JSON text |
+
+The [design](../.kiro/specs/entity-mapping/design.md#accepted-changes) lists the remaining cases. They concern a field named `_attachments` on Cosmos DB, map types that keep an order, integers that an older version stored on Cosmos DB, and builds that enable `serde_json/arbitrary_precision`. The Oracle SDK enables that feature for the whole program.
+
+**Old records.** A record that an older version stored and could read can still be read and deleted. If it holds a value that is now refused, `replace` returns `Unstorable` until the application changes that value. If the key is too long for the limits of `OracleNosql`, raise the limit. The design lists the [newly refused values](../.kiro/specs/entity-mapping/design.md#newly-refused-values).
+
+**Not checked.** These cases can still fail or change.
+
+- `Entity` does not require `PartialEq`, so the decoded fields are not compared with the original. A `Deserialize` that accepts a wrong value goes unnoticed.
+- The entity is serialized more than once. A type that writes something else each time can pass the check and fail later.
+- `Limits::check` does not know the index attributes of DynamoDB. It also misses two SDK rules. The Cosmos DB SDK cannot encode a map whose keys have an `Option` type, and the MongoDB driver cannot decode a type that asks for a borrowed `&str`. Both adapters return `Unstorable` for these.
+- The limits come from vendor documentation and local databases. Google writes 100 MB for a Bigtable cell and Microsoft 2 MB for a Cosmos DB record. Keyloom reads both as powers of two, so a service can refuse a record just below its limit. No managed service has been tested.
+
+[ADR-0005](Keyloom-ADR-0005.md) explains the decisions.
 
 ## 4. Tournament reference access path
 
@@ -169,14 +214,15 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | KL-03–05 | Shared test in `tests/support/mod.rs` against each selected adapter. Exactly one writer wins each race. Stale snapshots fail after deletion and recreation. |
 | KL-06 | `tests/failures/` scripts denied access, invalid payloads, unreachable endpoints and lost responses for every adapter without a database. Run it with `--all-features`, because the Cosmos and Bigtable cases need their emulator features. Its ignored tests repeat the lost responses against the local DynamoDB, Cosmos, Oracle and MongoDB engines, and delete a Cosmos container. The contract tests repeat them against the Firestore and Bigtable emulators. `scripts/test-local.sh` runs all of these. Denied access and ambiguous timeouts on a managed service remain deployment checks. |
 | KL-13 | `tests/eloquent.rs` runs every sequence of five events, such as another client's write or a lost answer, on the in-memory store. The shared test calls all five methods on each selected adapter. On local databases, eight clients at once must all succeed. |
+| KL-14 | `tests/values/` has a table of difficult values with the expected result for each backend. It runs in memory by default and on each local database through `scripts/test-local.sh`. The table runs with both encodings of the Cosmos DB SDK. The failure tests check that a value that cannot be encoded causes no request. |
 | KL-07–08 | `tournament_golden_keys` and `aws::cannot_overwrite_metadata` |
 | KL-09 | `every_write_belongs_to_exactly_one_read_partition` for N equal to 1, 3, 8 and 64 |
 | KL-10 | `aws::native_contract` and `aws::synthetic_contract` query 21 matches after one moves to another bracket. Expect exactly 20 distinct matches with two results per page. |
 | KL-11 | `skew_and_single_item_control` and `independent_events_spread_even_for_one_match`. Replay real traffic separately before selecting a production count. |
 
-To add a database, create `src/<provider>/<database>.rs`, declare it in the provider's `mod.rs`, add its SDK and feature to `Cargo.toml`, list the feature under its provider's feature, and call the shared contract from a test. CI finds the feature by itself and fails if no file under `tests/` is gated on it. A new provider also needs a folder, one line in `src/lib.rs`, and a provider feature that `managed` includes. A local emulator needs an entry in `compose.yaml`, or `compose.floci.yaml` for Floci, and in `scripts/test-local.sh` and `docker-acceptance.yml`. Add an arm to `examples/verify_managed.rs` and a row to the README table. To remove a database, delete the same entries. The source of the other adapters stays the same in either case. [ADR-0003](Keyloom-ADR-0003.md) explains the layout.
+To add a database, create `src/<provider>/<database>.rs`, declare it in the provider's `mod.rs`, add its SDK and feature to `Cargo.toml`, list the feature under its provider's feature, call the shared contract from a test, and add the database to `tests/values/`. CI finds the feature by itself and fails if no file under `tests/` is gated on it. A new provider also needs a folder, one line in `src/lib.rs`, and a provider feature that `managed` includes. A local emulator needs an entry in `compose.yaml`, or `compose.floci.yaml` for Floci, and in `scripts/test-local.sh` and `docker-acceptance.yml`. Add an arm to `examples/verify_managed.rs` and a row to the README table. To remove a database, delete the same entries. The source of the other adapters stays the same in either case. [ADR-0003](Keyloom-ADR-0003.md) explains the layout.
 
-A new backend must specify its physical key mapping, version lifecycle, error mapping and consistency assumptions. It must return the version from the write itself, and `Conflict` only for a write that was not stored. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
+A new backend must specify its physical key mapping, limits, version lifecycle, error mapping and consistency assumptions. It must follow the steps of KL-14. A backend that stores JSON text can use `JsonText` with its own `Limits`. For another stored form, implement `Marshaler`. It must return the version from the write itself, and `Conflict` only for a write that was not stored. Run the shared contract locally and separately against the intended managed service. Record the engine, region, topology, configuration, date and source digest. A failed, unavailable or skipped test supplies no positive evidence. Production approval also requires workload-specific security, recovery, cost and performance evidence.
 
 ## 7. Local development contract
 

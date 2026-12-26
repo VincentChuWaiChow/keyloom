@@ -35,7 +35,7 @@ pub enum Error {
     #[error("JSON encoding or decoding failed")]
     Json(#[from] serde_json::Error),
     /// The database could not give this entity back unchanged, so the write was not sent. The text
-    /// holds no field value, but `path` can hold a map key.
+    /// holds no field value, but it can hold a map key.
     #[error("cannot store {path}: {reason}")]
     Unstorable { path: String, reason: String },
     #[error("storage operation failed")]

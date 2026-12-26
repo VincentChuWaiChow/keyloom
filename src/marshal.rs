@@ -15,7 +15,7 @@ use std::{
 type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Containers inside each other, with the entity itself as level 1. MongoDB documents 100 levels
-/// and serde_json reads 128. Four are left for the row around the entity.
+/// and serde_json reads 127. Four are left for the row around the entity.
 const MAX_DEPTH: usize = 96;
 
 /// serde_json writes a number as a struct with this name when any crate in the build turns on its
