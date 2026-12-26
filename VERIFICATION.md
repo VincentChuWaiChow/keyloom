@@ -96,17 +96,21 @@ CI starts no database and contacts no managed service. The integration results i
 
 ## Failure semantics
 
-25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB Local 3.3.2 and the Cosmos vNext emulator from [compose.yaml](compose.yaml)
+25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB, Cosmos DB, Oracle NoSQL and MongoDB from [compose.yaml](compose.yaml)
 
-`tests/failures/` covers KL-06 for DynamoDB and Cosmos DB. 14 tests need no database and 3 ignored tests need the local engines. All 17 passed. With the adapters from before this change, 8 of them fail.
+`tests/failures/` covers KL-06 for every adapter. 56 tests need no database and 5 ignored tests need the local engines. All 61 passed. With the logic from before each fix put back into the adapters, 18 of them fail.
 
 | Finding on the previous adapters | Seen on | Result now |
 |---|---|---|
 | DynamoDB: a committed create, replace or delete whose response was lost came back as `Conflict`, because the SDK resent it | DynamoDB Local | `Storage` |
 | Cosmos DB: the same | vNext emulator | `Storage` |
 | Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
+| Cosmos DB: a record with the id `.` or `..` could be created but not read. With `..`, `Backend::write` accepted a stale version and `Backend::remove` deleted the whole container | vNext emulator | Both ids work like any other. A record that the previous adapter stored under such an id now reads as absent, and a create adds a second one. Find old records with a query on `c.id` and store them again |
+| Oracle NoSQL: a row without a value read as absent. A row, or the answer to a write, with an empty version gave a snapshot whose next replace and delete were unconditional | Scripted replies only | `Corrupt` for the row, `Storage` for the write |
+| Cosmos DB: a record, or the answer to a write, with an empty ETag gave such a snapshot too. Over Gateway 2.0 the driver leaves out the condition | Scripted replies only | The same |
+| Firestore: a replace or delete that was rejected during a brief outage came back as `Conflict`, although the caller's version was still current | Scripted replies only | `Storage` |
 
-The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 14 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 56 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
 
 ```sh
 cargo test --locked --all-features --test failures
@@ -121,9 +125,8 @@ These runs cover KL-13, the version that `Backend::write` returns, and how the F
 
 | Check | Result |
 |---|---|
-| `bash scripts/test-local.sh`, all six databases | 22 passed, none ignored. Each contract calls the five methods, then lets eight clients use `first_or_create` and `update_or_create` on one key at the same time. |
-| `bash scripts/test-local.sh floci` | 18 passed, none ignored. |
-| `cargo test --locked --all-features --test failures -- --include-ignored` | 22 passed. This adds five tests that need no database to those under [Failure semantics](#failure-semantics). |
+| `bash scripts/test-local.sh`, all six databases | 18 contract tests and the 61 tests under [Failure semantics](#failure-semantics) passed, none ignored. Each contract calls the five methods, then lets eight clients use `first_or_create` and `update_or_create` on one key at the same time. |
+| `bash scripts/test-local.sh floci` | 15 contract tests passed, none ignored. |
 | `tests/eloquent.rs`, no database | 7 passed. One test runs every sequence of five events around a call, such as a lost answer or a write by another client. |
 | `cargo test --locked`, default features | Passed, including both documentation tests. |
 | Records written by commit `da2ad5f` and by this version | On each of the six databases, both versions read, replaced and deleted each other's record, and rejected each other's stale tokens. A separate program checked this once. It is not in the repository. |
@@ -142,20 +145,20 @@ Use the versions above or document replacements. Start disposable services on lo
 
 | Service | Local setup | Test filter |
 |---|---|---|
-| DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws::` |
-| MongoDB | Standalone on 27018 | `mongo_contract` |
-| Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos_local_contract` |
+| DynamoDB Local | In-memory shared database on 18000, version 3.3.0 or newer | `aws:: dynamodb::` |
+| MongoDB | Standalone on 27018 | `mongo` |
+| Azure Cosmos DB | [Linux vNext emulator](https://learn.microsoft.com/en-us/azure/cosmos-db/emulator-linux), HTTP on localhost:8081 with the documented emulator key | `cosmos` |
 | Firestore | Google's emulator from [compose.yaml](compose.yaml) on 18082 | `gcp::firestore` |
 | Bigtable | Google's emulator from [compose.yaml](compose.yaml) on 18086 | `gcp::bigtable` |
-| Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle_local_contract` |
+| Oracle | KVLite with its HTTP proxy in local unsecured mode at 127.0.0.1:18081 | `oracle` |
 
 ```sh
 cargo test --locked --all-features
-cargo test --locked --all-features --test contract -- --ignored --nocapture --skip cosmos_local
+cargo test --locked --all-features --test contract --test failures -- --ignored --nocapture --skip cosmos
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-The second command runs every integration test except Cosmos. On an appropriate emulator runner, remove the skip flag. To select one service, put its filter after `--test contract` and before the standalone `--`. Only run a service when its local instance is ready. The first command alone skips the integration tests.
+The second command runs every integration test except Cosmos. On an appropriate emulator runner, remove the skip flag. To select one service, add its filter at the end. Only run a service when its local instance is ready. The first command alone skips the integration tests.
 
 ## Managed verification runner
 
@@ -179,6 +182,6 @@ EP_TEST_RESOURCE=ep_test_matches EP_CONFIRM=aws/ep_test_matches \
   cargo run --locked --features managed --example verify_managed -- aws
 ```
 
-Change the provider in both positions for the other rows. The runner emits a unique probe ID and removes that record on success. A failure or 120-second timeout can leave the record behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All six missing-configuration paths were tested. No positive live run took place.
+Change the provider in both positions for the other rows. The runner emits a unique probe ID. It writes records with that partition key and the ids `MATCH`, `.` and `..`, and removes them on success. A failure or 120-second timeout can leave them behind. Investigate only the logged probe ID before cleanup. An unset required variable yields a nonzero exit. All six missing-configuration paths were tested. No positive live run took place.
 
 A successful result only covers the selected endpoint's single-item behavior. Record the vetted target identity, engine version, region, client settings, source digest, time and exit status. Separately validate real GSI propagation, managed failover, security controls, load and fault recovery against your workload's acceptance criteria before production release.

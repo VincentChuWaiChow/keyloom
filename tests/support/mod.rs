@@ -1,5 +1,5 @@
 use super::model::{Match, sample};
-use keyloom::{Backend, Entity, Error, Repository, Result};
+use keyloom::{Backend, Entity, Error, Key, Repository, Result};
 
 pub async fn contract<B: Backend<Match>>(repo: &Repository<Match, B>) -> Result<()> {
     let mut game = sample();
@@ -47,6 +47,25 @@ pub async fn contract<B: Backend<Match>>(repo: &Repository<Match, B>) -> Result<
     // Delete and recreate must not make stale tokens valid again. `first` holds the token of the
     // first create, which a version counter that starts again would accept.
     assert!(matches!(repo.delete(&first).await, Err(Error::Conflict)));
+    // An SDK that puts the id into a URL must not take these for path segments.
+    let dots = [
+        Key::new(&game.match_id, ".")?,
+        Key::new(&game.match_id, "..")?,
+    ];
+    let db = repo.backend();
+    for k in &dots {
+        db.write(k, &game, None).await?;
+    }
+    for k in &dots {
+        let (found, old) = db.read(k).await?.unwrap();
+        assert_eq!(found, game);
+        let last = db.write(k, &game, Some(&old)).await?;
+        let stale = db.write(k, &game, Some(&old)).await;
+        assert!(matches!(stale, Err(Error::Conflict)));
+        assert!(matches!(db.remove(k, &old).await, Err(Error::Conflict)));
+        db.remove(k, &last).await?;
+        assert!(db.read(k).await?.is_none());
+    }
     let last = repo.get(&k).await?.unwrap();
     repo.delete(&last).await?;
     combined(repo, game).await

@@ -2348,6 +2348,7 @@ dependencies = [
  "bigtable_rs",
  "gcloud-sdk",
  "h2",
+ "http",
  "mongodb",
  "oracle-nosql-rust-sdk",
  "serde",

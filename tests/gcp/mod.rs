@@ -1,8 +1,6 @@
 #![cfg(any(feature = "firestore", feature = "bigtable-emulator"))]
 use super::*;
-use gcloud_sdk::{
-    GoogleApi, google_cloud_auth::credentials::anonymous, prost::Message, tonic::codegen::http,
-};
+use gcloud_sdk::{GoogleApi, google_cloud_auth::credentials::anonymous};
 use keyloom::Entity;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -164,56 +162,10 @@ async fn lost_answers_are_storage_errors<B: Backend<Match>>(
     Ok(())
 }
 
-/// The gRPC status of an answer, and its messages.
-type Reply = (&'static str, Vec<Vec<u8>>);
-fn ok(messages: &[impl Message]) -> Reply {
-    let frames = messages.iter().map(|m| {
-        let mut frame = vec![0];
-        frame.extend((m.encoded_len() as u32).to_be_bytes());
-        frame.extend(m.encode_to_vec());
-        frame
-    });
-    ("0", frames.collect())
-}
-/// A gRPC server for answers that the emulators never give. Each call gets the next reply, and the
-/// last one repeats.
-async fn serve(replies: Vec<Reply>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut connection = h2::server::handshake(socket).await.unwrap();
-        let last = replies.last().cloned();
-        let mut replies = replies.into_iter().chain(last.into_iter().cycle());
-        while let Some(Ok((_, mut respond))) = connection.accept().await {
-            let (status, frames) = replies.next().unwrap();
-            let head = http::Response::builder().header("content-type", "application/grpc");
-            let mut body = respond
-                .send_response(head.body(()).unwrap(), false)
-                .unwrap();
-            for frame in frames {
-                body.send_data(frame.into(), false).unwrap();
-            }
-            let mut trailers = http::HeaderMap::new();
-            trailers.insert("grpc-status", http::HeaderValue::from_static(status));
-            body.send_trailers(trailers).unwrap();
-        }
-    });
-    address
-}
-
 #[cfg(feature = "firestore")]
 mod firestore {
     use super::*;
-    use gcloud_sdk::{
-        google::firestore::v1::{
-            BatchGetDocumentsResponse, CommitResponse, Document, Value, WriteResult,
-            batch_get_documents_response::Result::{Found, Missing},
-            firestore_client::FirestoreClient,
-            value::ValueType::StringValue,
-        },
-        prost_types::Timestamp,
-    };
+    use gcloud_sdk::google::firestore::v1::firestore_client::FirestoreClient;
     use keyloom::gcp::firestore::Firestore;
 
     fn emulator() -> &'static str {
@@ -254,118 +206,6 @@ mod firestore {
         }
         Ok(())
     }
-    /// A repository on `serve`.
-    async fn answering(replies: Vec<Reply>) -> Repository<Match, Firestore> {
-        repository(&serve(replies).await, "any").await
-    }
-    fn version(seconds: i64) -> Option<Timestamp> {
-        Some(Timestamp { seconds, nanos: 0 })
-    }
-    /// The answer to a read of the sample with this version.
-    fn found(seconds: i64) -> Reply {
-        let payload = Value {
-            value_type: Some(StringValue(serde_json::to_string(&sample()).unwrap())),
-        };
-        ok(&[BatchGetDocumentsResponse {
-            result: Some(Found(Document {
-                fields: [("payload".into(), payload)].into(),
-                update_time: version(seconds),
-                ..Default::default()
-            })),
-            ..Default::default()
-        }])
-    }
-    fn missing() -> Reply {
-        ok(&[BatchGetDocumentsResponse {
-            result: Some(Missing("any".into())),
-            ..Default::default()
-        }])
-    }
-    fn failed(status: &'static str) -> Reply {
-        (status, vec![])
-    }
-    /// The answer to a commit that gave the document this version.
-    fn stored(update_time: Option<Timestamp>) -> Reply {
-        ok(&[CommitResponse {
-            write_results: vec![WriteResult {
-                update_time,
-                ..Default::default()
-            }],
-            // Not the version of the document, so the adapter must not use it.
-            commit_time: version(9),
-        }])
-    }
-    /// The outcomes of a create, and of a replace and a delete that expect version 1. Each has a
-    /// server of its own. The argument of `replies` answers a read that finds the expected state.
-    async fn mutations(replies: impl Fn(fn() -> Reply) -> Vec<Reply>) -> Result<[Result<()>; 3]> {
-        let row = answering(vec![found(1)])
-            .await
-            .get(&sample().key()?)
-            .await?;
-        let row = row.unwrap();
-        let expected = || found(1);
-        Ok([
-            answering(replies(missing)).await.create(&sample()).await,
-            answering(replies(expected)).await.replace(&row).await,
-            answering(replies(expected)).await.delete(&row).await,
-        ])
-    }
-    /// An unavailable encryption key or a missing database gives the same codes as a stale token.
-    /// After any other code but ABORTED, the commit may be stored, so it must not be sent again.
-    #[tokio::test]
-    async fn firestore_failure_is_not_a_conflict() -> Result<()> {
-        // All codes but OK, ALREADY_EXISTS and ABORTED.
-        for code in [
-            "1", "2", "3", "4", "5", "7", "8", "9", "11", "12", "13", "14", "15", "16",
-        ] {
-            // The codes of a stale token cause a read, which fails too.
-            let read = ["5", "9"].contains(&code).then(|| failed(code));
-            let replies = |_: fn() -> Reply| {
-                let first = [failed(code)].into_iter().chain(read.clone());
-                first.chain([stored(version(2))]).collect()
-            };
-            for outcome in mutations(replies).await? {
-                assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
-            }
-        }
-        Ok(())
-    }
-    /// ABORTED ends a commit that lost to other writers. It was not stored. The adapter sends it
-    /// again if the condition still holds, at most five times in total.
-    #[tokio::test]
-    async fn firestore_aborted_commit() -> Result<()> {
-        let aborted = || failed("10");
-        let stored = || stored(version(2));
-        let lost = |times: usize, held: fn() -> Reply| {
-            let pairs = std::iter::repeat_with(move || [aborted(), held()]);
-            pairs.take(times).flatten().collect::<Vec<_>>()
-        };
-        for outcome in mutations(|held| [lost(4, held), vec![stored()]].concat()).await? {
-            outcome?;
-        }
-        for outcome in mutations(|held| [lost(5, held), vec![stored()]].concat()).await? {
-            assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
-        }
-        for outcome in mutations(|_| vec![aborted(), found(3), stored()]).await? {
-            assert!(matches!(outcome, Err(Error::Conflict)), "{outcome:?}");
-        }
-        for outcome in mutations(|_| vec![aborted(), failed("14"), stored()]).await? {
-            assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
-        }
-        let [_, replace, delete] = mutations(|_| vec![aborted(), missing(), stored()]).await?;
-        for outcome in [replace, delete] {
-            assert!(matches!(outcome, Err(Error::Conflict)), "{outcome:?}");
-        }
-        Ok(())
-    }
-    #[tokio::test]
-    async fn firestore_write_without_a_version_is_a_storage_error() -> Result<()> {
-        let [create, replace, delete] = mutations(|_| vec![stored(None)]).await?;
-        for outcome in [create, replace] {
-            assert!(matches!(outcome, Err(Error::Storage(_))), "{outcome:?}");
-        }
-        delete
-    }
 }
 
 #[cfg(feature = "bigtable-emulator")]
@@ -373,10 +213,7 @@ mod bigtable {
     use super::*;
     use bigtable_rs::{
         bigtable::{BigTable, BigTableConnection},
-        google::bigtable::v2::{
-            ReadRowsRequest, ReadRowsResponse,
-            read_rows_response::{CellChunk, cell_chunk::RowStatus},
-        },
+        google::bigtable::v2::ReadRowsRequest,
     };
     use gcloud_sdk::google::bigtable::admin::v2::{
         ColumnFamily, CreateTableRequest, DeleteTableRequest, Table,
@@ -483,40 +320,5 @@ mod bigtable {
             Ok(())
         })
         .await
-    }
-    /// The service may split one row over several messages.
-    #[tokio::test]
-    async fn bigtable_reads_a_split_row() -> Result<()> {
-        let game = sample();
-        let payload = serde_json::to_vec(&game)?;
-        let (start, end) = payload.split_at(10);
-        let messages = [
-            CellChunk {
-                row_key: b"M-1042#MATCH".into(),
-                family_name: Some(FAMILY.into()),
-                qualifier: Some(b"payload".into()),
-                value: start.into(),
-                value_size: payload.len() as i32,
-                ..Default::default()
-            },
-            CellChunk {
-                value: end.into(),
-                ..Default::default()
-            },
-            CellChunk {
-                qualifier: Some(b"rev".into()),
-                value: b"1".into(),
-                row_status: Some(RowStatus::CommitRow(true)),
-                ..Default::default()
-            },
-        ]
-        .map(|chunk| ReadRowsResponse {
-            chunks: vec![chunk],
-            ..Default::default()
-        });
-        let address = serve(vec![ok(&messages)]).await;
-        let repo = repository::<Match>(&address, "any", FAMILY);
-        assert_eq!(repo.get(&game.key()?).await?.unwrap().value, game);
-        Ok(())
     }
 }

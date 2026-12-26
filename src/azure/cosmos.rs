@@ -4,6 +4,7 @@ use azure_core::http::{Etag, StatusCode};
 use azure_data_cosmos::{
     CosmosError,
     clients::ContainerClient,
+    models::ResponseHeaders,
     options::{ItemWriteOptions, Precondition},
 };
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,18 @@ struct Row<T> {
     pk: String,
     id: String,
     payload: T,
+}
+/// The SDK puts the id into a URL path, which drops `.` and `..`. The request would then miss the
+/// item, and with `..` a delete would remove the container. `~` cannot occur in a key.
+fn item_id(k: &Key) -> String {
+    match k.id() {
+        id @ ("." | "..") => format!("~{id}"),
+        id => id.into(),
+    }
+}
+/// Over Gateway 2.0 the driver sends a write with an empty ETag without a condition.
+fn version(headers: &ResponseHeaders) -> Option<Etag> {
+    headers.etag().filter(|v| !v.as_ref().is_empty()).cloned()
 }
 fn guard(v: &Etag) -> ItemWriteOptions {
     ItemWriteOptions::default().with_precondition(Precondition::IfMatch(v.clone()))
@@ -50,32 +63,33 @@ impl<T: Entity> Backend<T> for Cosmos {
     async fn read(&self, k: &Key) -> Result<Option<(T, Etag)>> {
         let r = match self
             .0
-            .read_item(k.partition().to_owned(), k.id(), None)
+            .read_item(k.partition().to_owned(), &item_id(k), None)
             .await
         {
             Ok(r) => r,
             Err(e) if e.status().status_code() == StatusCode::NotFound => return Ok(None),
             Err(e) => return Err(Error::storage(e)),
         };
-        let v = r.headers().etag().ok_or(Error::Corrupt)?.clone();
+        let v = version(r.headers()).ok_or(Error::Corrupt)?;
         let row = r.into_model::<Row<T>>().map_err(Error::storage)?;
         Ok(Some((row.payload, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Etag>) -> Result<Etag> {
+        let id = item_id(k);
         let data = Row {
             pk: k.partition().into(),
-            id: k.id().into(),
+            id: id.clone(),
             payload: t,
         };
         let r = match expected {
             Some(v) => {
                 self.0
-                    .replace_item(k.partition().to_owned(), k.id(), data, Some(guard(v)))
+                    .replace_item(k.partition().to_owned(), &id, data, Some(guard(v)))
                     .await
             }
             None => {
                 self.0
-                    .create_item(k.partition().to_owned(), k.id(), data, None)
+                    .create_item(k.partition().to_owned(), &id, data, None)
                     .await
             }
         }
@@ -86,13 +100,13 @@ impl<T: Entity> Backend<T> for Cosmos {
                 failure(e)
             }
         })?;
-        r.headers().etag().cloned().ok_or_else(|| {
+        version(r.headers()).ok_or_else(|| {
             Error::storage(std::io::Error::other("stored, no version in the response"))
         })
     }
     async fn remove(&self, k: &Key, v: &Etag) -> Result<()> {
         self.0
-            .delete_item(k.partition().to_owned(), k.id(), Some(guard(v)))
+            .delete_item(k.partition().to_owned(), &item_id(k), Some(guard(v)))
             .await
             .map_err(failure)?;
         Ok(())

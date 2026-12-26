@@ -85,27 +85,27 @@ impl Firestore {
                 }
                 Err(s) => s,
             };
-            match (s.code(), expected) {
+            let resend = match (s.code(), expected) {
                 (Code::AlreadyExists, None) => return Err(Error::Conflict),
-                // A missing database or an unavailable encryption key gives the same codes as a
-                // stale token. Only a stale token still allows a read.
-                (Code::FailedPrecondition | Code::NotFound, Some(_)) => {
-                    return Err(self.find(k).await.err().unwrap_or(Error::Conflict));
-                }
-                // The commit lost to other writers and was not stored. A read shows whether the
-                // condition still holds. Never send a commit again after another code.
-                (Code::Aborted, _) if attempts < ATTEMPTS => {
-                    let current = self.find(k).await?.map(|d| d.update_time);
-                    if current != expected.map(|v| Some(*v)) {
-                        return Err(Error::Conflict);
-                    }
-                    attempts += 1;
-                }
+                // A stale token, a missing database or an unavailable encryption key.
+                (Code::FailedPrecondition | Code::NotFound, Some(_)) => false,
+                // The commit lost to other writers and was not stored. Never send a commit again
+                // after another code.
+                (Code::Aborted, _) if attempts < ATTEMPTS => true,
                 _ => return Err(Error::storage(s)),
+            };
+            // Only a read shows whether the condition still holds.
+            let current = self.find(k).await?.map(|(_, v)| v);
+            if current.as_ref() != expected {
+                return Err(Error::Conflict);
             }
+            if !resend {
+                return Err(Error::storage(s));
+            }
+            attempts += 1;
         }
     }
-    async fn find(&self, k: &Key) -> Result<Option<Document>> {
+    async fn find(&self, k: &Key) -> Result<Option<(Document, Timestamp)>> {
         // GetDocument answers NOT_FOUND for a missing document and a missing database alike.
         // This call reports a missing document as a result.
         let mut results = self
@@ -122,7 +122,10 @@ impl Firestore {
             .into_inner();
         while let Some(r) = results.message().await.map_err(Error::storage)? {
             match r.result {
-                Some(Lookup::Found(document)) => return Ok(Some(document)),
+                Some(Lookup::Found(document)) => {
+                    let v = document.update_time.ok_or(Error::Corrupt)?;
+                    return Ok(Some((document, v)));
+                }
                 Some(Lookup::Missing(_)) => return Ok(None),
                 None => {}
             }
@@ -134,14 +137,13 @@ impl Firestore {
 impl<T: Entity> Backend<T> for Firestore {
     type Version = Timestamp;
     async fn read(&self, k: &Key) -> Result<Option<(T, Timestamp)>> {
-        let Some(mut document) = self.find(k).await? else {
+        let Some((mut document, v)) = self.find(k).await? else {
             return Ok(None);
         };
         let body = document.fields.remove("payload").and_then(|v| v.value_type);
         let Some(ValueType::StringValue(body)) = body else {
             return Err(Error::Corrupt);
         };
-        let v = document.update_time.ok_or(Error::Corrupt)?;
         Ok(Some((serde_json::from_str(&body)?, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<Timestamp> {
