@@ -111,7 +111,10 @@ async fn rejects_an_unencodable_value<B: Backend<Unencodable>>(db: B, v: B::Vers
     for expected in [None, Some(&v)] {
         let outcome = db.write(&value.key().unwrap(), &value, expected).await;
         let outcome = outcome.map(drop);
-        assert!(matches!(outcome, Err(Error::Json(_))), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(Error::Unstorable { .. })),
+            "{outcome:?}"
+        );
     }
 }
 

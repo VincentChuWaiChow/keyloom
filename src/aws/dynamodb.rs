@@ -1,5 +1,9 @@
 //! DynamoDB adapter. Project only the attributes required by concrete access paths.
-use crate::{Backend, Entity, Error, Key, Result, nonce};
+use crate::{
+    Backend, Entity, Error, Key, Limits, Result,
+    marshal::{JsonText, Marshaler},
+    nonce,
+};
 use aws_sdk_dynamodb::{
     Client,
     config::{
@@ -24,6 +28,7 @@ use std::{
 
 pub type Attributes = Vec<(&'static str, String)>;
 type Item = HashMap<String, Av>;
+const LIMITS: Limits = Limits::DYNAMODB;
 type Projection<T> = Box<dyn Fn(&T) -> Result<Attributes> + Send + Sync>;
 
 pub struct Dynamo<T> {
@@ -42,6 +47,12 @@ fn text<'a>(data: &'a Item, name: &str) -> Result<&'a str> {
         .and_then(|a| a.as_s().ok())
         .map(String::as_str)
         .ok_or(Error::Corrupt)
+}
+/// DynamoDB counts the UTF-8 bytes of every attribute name and string value.
+/// <https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CapacityUnitCalculations.html>
+fn size(item: &Item) -> usize {
+    let value = |a: &Av| a.as_s().map_or(0, String::len);
+    item.iter().map(|(name, a)| name.len() + value(a)).sum()
 }
 pub fn base_key(data: &Item) -> Result<Key> {
     Key::new(text(data, "pk")?, text(data, "id")?)
@@ -128,16 +139,19 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
             .send()
             .await
             .map_err(Error::storage)?;
-        let Some(data) = r.item else { return Ok(None) };
-        Ok(Some((
-            serde_json::from_str(text(&data, "payload")?)?,
-            text(&data, "rev")?.to_owned(),
-        )))
+        let Some(mut data) = r.item else {
+            return Ok(None);
+        };
+        let rev = text(&data, "rev")?.to_owned();
+        let Some(Av::S(payload)) = data.remove("payload") else {
+            return Err(Error::Corrupt);
+        };
+        Ok(Some((JsonText(LIMITS).unmarshal(payload)?, rev)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
         let rev = nonce();
         let mut item = key(k);
-        item.insert("payload".into(), Av::S(serde_json::to_string(t)?));
+        item.insert("payload".into(), Av::S(JsonText(LIMITS).marshal(t)?));
         item.insert("rev".into(), Av::S(rev.clone()));
         for (name, value) in (self.project)(t)? {
             if name.is_empty()
@@ -147,6 +161,7 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
                 return Err(Error::InvalidKey);
             }
         }
+        LIMITS.fits(size(&item))?;
         let put = self
             .client
             .put_item()

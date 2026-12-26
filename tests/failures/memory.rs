@@ -55,7 +55,10 @@ async fn changed_or_invalid_key_changes_nothing() -> Result<()> {
 async fn failed_encoding_stores_nothing() -> Result<()> {
     let repo = Repository::new(Memory::default());
     let value = Unencodable::new();
-    assert!(matches!(repo.create(&value).await, Err(Error::Json(_))));
+    assert!(matches!(
+        repo.create(&value).await,
+        Err(Error::Unstorable { .. })
+    ));
     assert!(repo.get(&value.key()?).await?.is_none());
     Ok(())
 }

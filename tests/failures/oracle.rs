@@ -5,7 +5,7 @@ use crate::{
 };
 use keyloom::{Backend, Entity, Error, Repository, Result, oracle::nosql::OracleNosql};
 use oracle_nosql_rust_sdk::{
-    HandleBuilder, HandleMode, NoSQLError, NoSQLErrorCode as Code, TableRequest,
+    Handle, HandleBuilder, HandleMode, NoSQLError, NoSQLErrorCode as Code, TableRequest,
 };
 use std::{
     io::Read,
@@ -96,17 +96,18 @@ fn ops(seen: &Seen) -> Vec<u8> {
     seen.lock().unwrap().iter().map(|(op, _)| *op).collect()
 }
 
-async fn connect(addr: SocketAddr, timeout: Duration) -> Result<OracleNosql> {
-    let handle = HandleBuilder::new()
+async fn handle(addr: SocketAddr, timeout: Duration) -> Result<Handle> {
+    HandleBuilder::new()
         .mode(HandleMode::Onprem)
         .and_then(|b| b.endpoint(&format!("http://{addr}")))
         .and_then(|b| b.timeout(timeout))
         .map_err(Error::storage)?
         .build()
         .await
-        .map_err(Error::storage)?;
-    let table = "Matches".into();
-    Ok(OracleNosql { handle, table })
+        .map_err(Error::storage)
+}
+async fn connect(addr: SocketAddr, timeout: Duration) -> Result<OracleNosql> {
+    Ok(OracleNosql::new(handle(addr, timeout).await?, "Matches"))
 }
 
 /// One request of each kind, in the order GET, then `MUTATIONS`.
@@ -318,18 +319,21 @@ async fn value_that_cannot_be_encoded_is_not_sent() -> Result<()> {
     let (addr, seen) = serve(|_| None);
     let repo = Repository::new(connect(addr, PATIENT).await?);
     let result = repo.create(&Unencodable::new()).await;
-    assert!(matches!(result, Err(Error::Json(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::Unstorable { .. })),
+        "{result:?}"
+    );
     assert!(ops(&seen).is_empty());
     Ok(())
 }
 
-async fn ddl(db: &OracleNosql, statement: &str) -> Result<()> {
-    TableRequest::new(&db.table)
+async fn ddl(handle: &Handle, table: &str, statement: &str) -> Result<()> {
+    TableRequest::new(table)
         .statement(statement)
-        .execute(&db.handle)
+        .execute(handle)
         .await
         .map_err(Error::storage)?
-        .wait_for_completion_ms(&db.handle, 30000, 100)
+        .wait_for_completion_ms(handle, 30000, 100)
         .await
         .map_err(Error::storage)?;
     Ok(())
@@ -339,25 +343,17 @@ async fn ddl(db: &OracleNosql, statement: &str) -> Result<()> {
 #[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
 async fn lost_response_hides_a_committed_mutation() -> Result<()> {
     let table = format!("ep{}", uuid::Uuid::new_v4().simple());
-    let connect = async |addr| -> Result<OracleNosql> {
-        let table = table.clone();
-        Ok(OracleNosql {
-            table,
-            ..connect(addr, PATIENT).await?
-        })
-    };
-    let healthy = Repository::<Match, _>::new(connect(ENGINE.parse().unwrap()).await?);
+    let engine = handle(ENGINE.parse().unwrap(), PATIENT).await?;
+    let healthy = Repository::<Match, _>::new(OracleNosql::new(engine.clone(), &table));
     let columns = "pk STRING, id STRING, payload STRING, PRIMARY KEY (SHARD(pk), id)";
-    ddl(
-        healthy.backend(),
-        &format!("CREATE TABLE {table} ({columns})"),
-    )
-    .await?;
+    let create = format!("CREATE TABLE {table} ({columns})");
+    ddl(&engine, &table, &create).await?;
     let outcomes = async {
         let mut outcomes = Vec::new();
         for op in MUTATIONS {
             let proxy = net::Proxy::new(ENGINE);
-            let repo = Repository::new(connect(proxy.addr).await?);
+            let lossy = handle(proxy.addr, PATIENT).await?;
+            let repo = Repository::new(OracleNosql::new(lossy, &table));
             let result = mutate(&repo, op, || proxy.lose(&sample().match_id)).await;
             let committed = healthy.get(&sample().key()?).await?;
             outcomes.push((op, result, proxy.lost(), committed.map(|r| r.value.score)));
@@ -365,7 +361,7 @@ async fn lost_response_hides_a_committed_mutation() -> Result<()> {
         Ok::<_, Error>(outcomes)
     }
     .await;
-    ddl(healthy.backend(), &format!("DROP TABLE {table}")).await?;
+    ddl(&engine, &table, &format!("DROP TABLE {table}")).await?;
     for ((op, result, lost, committed), expected) in
         outcomes?.into_iter().zip([Some(0), Some(1), None])
     {

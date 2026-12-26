@@ -1,0 +1,693 @@
+//! What each service can hold. A value is refused here, before any request, or it can be read back.
+use crate::{Entity, Error};
+use serde::{
+    Serialize, Serializer,
+    de::DeserializeOwned,
+    ser::{self, Error as _},
+};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    fmt::{self, Write},
+    sync::LazyLock,
+};
+
+type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Containers inside each other, with the entity itself as level 1. MongoDB documents 100 levels
+/// and serde_json reads 128. Four are left for the row around the entity.
+const MAX_DEPTH: usize = 96;
+
+/// serde_json writes a number as a struct with this name when any crate in the build turns on its
+/// `arbitrary_precision` feature. The Oracle SDK does.
+pub(crate) const NUMBER: &str = "$serde_json::private::Number";
+const RAW: &str = "$serde_json::private::RawValue";
+/// bson 2.15 turns a map with one of these names into another type, on write or on read.
+const EXTENDED_JSON: [&str; 18] = [
+    "$binary",
+    "$code",
+    "$date",
+    "$dbPointer",
+    "$maxKey",
+    "$minKey",
+    "$numberDecimal",
+    "$numberDecimalBytes",
+    "$numberDouble",
+    "$numberInt",
+    "$numberLong",
+    "$oid",
+    "$regularExpression",
+    "$scope",
+    "$symbol",
+    "$timestamp",
+    "$undefined",
+    "$uuid",
+];
+/// Cosmos adds `_attachments` to an object that holds one of these. A struct ignores it, a map does not.
+const COSMOS_SYSTEM: [&str; 4] = ["_etag", "_rid", "_self", "_ts"];
+
+/// What one service can hold.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The smallest and the largest integer. None means that text holds every integer.
+    integers: Option<(i64, i64)>,
+    /// Whether NaN and infinity survive. JSON turns them into null.
+    non_finite: bool,
+    /// Whether the values become BSON: string map keys, no 128-bit integers, no Extended JSON.
+    bson: bool,
+    /// Whether the service parses the value instead of keeping its text.
+    parsed: bool,
+    /// Whether Cosmos DB adds a field to an object that has one of its own names.
+    cosmos_system: bool,
+    /// The largest record in bytes.
+    bytes: usize,
+    /// The most bytes that both parts of the key take together.
+    key_bytes: usize,
+}
+const EXACT_DOUBLE: i64 = (1 << 53) - 1;
+impl Limits {
+    /// JSON text of any size. For a service whose size limit depends on an edition or a quota.
+    pub const TEXT: Self = Self {
+        integers: None,
+        non_finite: false,
+        bson: false,
+        parsed: false,
+        cosmos_system: false,
+        bytes: usize::MAX,
+        key_bytes: usize::MAX,
+    };
+    pub(crate) const DYNAMODB: Self = Self {
+        bytes: 400 << 10,
+        ..Self::TEXT
+    };
+    /// Microsoft documents every number as an IEEE 754 double. The emulator keeps more than that.
+    pub(crate) const COSMOS: Self = Self {
+        integers: Some((-EXACT_DOUBLE, EXACT_DOUBLE)),
+        parsed: true,
+        cosmos_system: true,
+        bytes: 2 << 20,
+        ..Self::TEXT
+    };
+    pub(crate) const MONGODB: Self = Self {
+        integers: Some((i64::MIN, i64::MAX)),
+        non_finite: true,
+        bson: true,
+        parsed: true,
+        bytes: 16 << 20,
+        ..Self::TEXT
+    };
+    /// The strictest rule of every service. An entity that passes can move to any of them. One KiB
+    /// of the DynamoDB item is left for the key and the fields beside the payload.
+    pub const PORTABLE: Self = Self {
+        non_finite: false,
+        integers: Self::COSMOS.integers,
+        cosmos_system: true,
+        bytes: Self::DYNAMODB.bytes - 1024,
+        key_bytes: 64,
+        ..Self::MONGODB
+    };
+    pub const fn with_max_bytes(self, bytes: usize) -> Self {
+        Self { bytes, ..self }
+    }
+    pub const fn with_max_key_bytes(self, key_bytes: usize) -> Self {
+        Self { key_bytes, ..self }
+    }
+    pub const fn with_integers(self, min: i64, max: i64) -> Self {
+        let integers = Some((min, max));
+        Self { integers, ..self }
+    }
+    /// Runs every step of a write of JSON text except the request: values, size, decoding and key.
+    /// It does not know the index attributes.
+    pub fn check<T: Entity>(&self, entity: &T) -> Result<()> {
+        JsonText(*self).marshal(entity).map(drop)
+    }
+}
+
+/// A refusal that concerns no single field.
+pub(crate) fn whole(reason: impl fmt::Display) -> Error {
+    Error::Unstorable {
+        path: "the record".into(),
+        reason: reason.to_string(),
+    }
+}
+impl Limits {
+    pub(crate) fn fits(&self, bytes: usize) -> Result<()> {
+        if bytes <= self.bytes {
+            return Ok(());
+        }
+        let max = self.bytes;
+        Err(whole(format!("it takes {bytes} bytes, more than {max}")))
+    }
+    /// The entity as JSON text, checked and measured, but not decoded yet.
+    pub(crate) fn text(&self, value: &impl Serialize) -> Result<String> {
+        self.walk(value)?;
+        let text = serde_json::to_string(value).map_err(encoding)?;
+        self.fits(text.len())?;
+        Ok(text)
+    }
+    /// Fails at the first part of the value that the service cannot hold. Stores nothing.
+    pub(crate) fn walk(&self, value: &impl Serialize) -> Result<()> {
+        let mut check = Check {
+            limits: self,
+            path: String::new(),
+            level: 0,
+        };
+        value.serialize(&mut check).map_err(|Refusal(reason)| {
+            if check.path.is_empty() {
+                return whole(reason);
+            }
+            Error::Unstorable {
+                path: check.path,
+                reason,
+            }
+        })
+    }
+}
+
+/// Turns an entity into what an adapter stores, and back.
+pub trait Marshaler {
+    type Stored;
+    /// Fails with `Unstorable` unless `unmarshal` gives the entity back.
+    fn marshal<T: Entity>(&self, value: &T) -> Result<Self::Stored>;
+    fn unmarshal<T: Entity>(&self, stored: Self::Stored) -> Result<T>;
+}
+impl Limits {
+    /// The last check of a write. A skipped field without a default would otherwise become a record
+    /// that nobody can read, replace or delete.
+    pub(crate) fn prove<T: Entity>(
+        &self,
+        value: &T,
+        decoded: Result<T, impl fmt::Display>,
+    ) -> Result<()> {
+        let key = value.key()?;
+        let bytes = key.partition().len() + key.id().len();
+        if bytes > self.key_bytes {
+            let max = self.key_bytes;
+            return Err(Error::Unstorable {
+                path: "the key".into(),
+                reason: format!("it takes {bytes} bytes, more than {max}"),
+            });
+        }
+        let decoded = decoded.map_err(|e| {
+            // Errors are often logged, and most messages of Serde quote a value. These do not.
+            let e = e.to_string();
+            let names = ["missing field `", "unknown field `", "duplicate field `"];
+            let known = names.iter().any(|start| e.starts_with(start));
+            let detail = if known {
+                &e
+            } else {
+                "a type does not accept what it wrote"
+            };
+            whole(format!("it could not be read back: {detail}"))
+        })?;
+        if decoded.key().ok() != Some(key) {
+            return Err(whole("it would be read back with another key"));
+        }
+        // Two flattened maps both take every entry, and then no longer pass as they are.
+        self.walk(&decoded)
+            .map_err(|_| whole("it would be read back as a value that cannot be written again"))
+    }
+}
+pub(crate) fn encoding(_: impl fmt::Display) -> Error {
+    whole("its own `Serialize` failed")
+}
+
+/// The entity as JSON text. Five of the seven stores keep this text as it is.
+pub struct JsonText(pub Limits);
+impl Marshaler for JsonText {
+    type Stored = String;
+    fn marshal<T: Entity>(&self, value: &T) -> Result<String> {
+        let limits = self.0;
+        let text = limits.text(value)?;
+        limits.prove(value, from_text(&text))?;
+        if limits.cosmos_system {
+            limits.prove(value, from_cosmos(&text))?;
+        }
+        Ok(text)
+    }
+    fn unmarshal<T: Entity>(&self, stored: String) -> Result<T> {
+        Ok(from_text(&stored)?)
+    }
+}
+
+/// With `arbitrary_precision`, the parser of serde_json hands out numbers as a map, and a tagged,
+/// untagged or flattened f64 fails on that. A parsed `Value` hands out numbers in every build.
+static ARBITRARY_PRECISION: LazyLock<bool> = LazyLock::new(|| {
+    let number = serde_json::from_str::<Value>("1.50").map(|v| v.to_string());
+    number.is_ok_and(|text| text == "1.50")
+});
+fn from_text<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    if !*ARBITRARY_PRECISION {
+        return serde_json::from_str(text);
+    }
+    let mut value: Value = serde_json::from_str(text)?;
+    // An f32 is written as 1.5e14 and an f64 as 150000000000000.0. Only the second form is handed
+    // out as a number, so the notation changes here, and never the number.
+    // An integer beyond 64 bits stays one, because a u128 does not accept a float.
+    each_number(&mut value, &|n| {
+        if !n.to_string().contains(['.', 'e', 'E']) {
+            return None;
+        }
+        let f = float(n)?;
+        (digits(&f.to_string()) == digits(&n.to_string())).then_some(f)
+    });
+    // The buffer behind tagged, untagged and flattened types takes no integer beyond 64 bits. The
+    // parser hands such a number out as a map, and a `Value` accepts that.
+    T::deserialize(&value).or_else(|_| serde_json::from_str(text))
+}
+fn each_number(v: &mut Value, change: &impl Fn(&serde_json::Number) -> Option<serde_json::Number>) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(|v| each_number(v, change)),
+        Value::Object(o) => o.values_mut().for_each(|v| each_number(v, change)),
+        Value::Number(n) => {
+            if let Some(m) = change(n) {
+                *n = m;
+            }
+        }
+        _ => {}
+    }
+}
+/// The number as an f64, unless it is an integer already.
+fn float(n: &serde_json::Number) -> Option<serde_json::Number> {
+    let integer = n.is_i64() || n.is_u64();
+    (!integer).then(|| serde_json::Number::from_f64(n.as_f64()?))?
+}
+/// For Cosmos DB, which writes numbers its own way: 1E2 for 100.0 and 100000000000000000 for 1e17.
+pub(crate) fn from_parsed<T: DeserializeOwned>(mut value: Value) -> serde_json::Result<T> {
+    // A write refuses integers beyond an exact double, so one that comes back was a float. The
+    // emulator sends its exact value in the binary form, and its shortest digits with zeros as text.
+    // Records of older versions can still hold such integers in integer fields.
+    let beyond = std::cell::Cell::new(false);
+    let float_again = |n: &serde_json::Number| {
+        let i = n.as_i64().map(i128::from).or(n.as_u64().map(i128::from))?;
+        let f = n.as_f64()?;
+        let number = serde_json::Number::from_f64(f)?;
+        let same = f as i128 == i || digits(&number.to_string()) == digits(&n.to_string());
+        (same && i.unsigned_abs() > EXACT_DOUBLE as u128).then_some(number)
+    };
+    each_number(&mut value, &|n| {
+        beyond.set(beyond.get() || float_again(n).is_some());
+        float(n)
+    });
+    if beyond.get() {
+        let mut floats = value.clone();
+        each_number(&mut floats, &float_again);
+        if let Ok(t) = T::deserialize(&floats) {
+            return Ok(t);
+        }
+    }
+    T::deserialize(&value)
+}
+/// Decodes the text in the form in which Cosmos DB returns it.
+pub(crate) fn from_cosmos<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    let mut value = serde_json::from_str(text)?;
+    each_number(&mut value, &|n| {
+        let whole = float(n)?.as_f64().filter(|f| f.fract() == 0.0)?;
+        (whole.abs() < i64::MAX as f64).then(|| (whole as i64).into())
+    });
+    with_cosmos_fields(&mut value);
+    from_parsed(value)
+}
+/// Cosmos DB adds a field to every nested object that has one of its own names, unless it is there.
+/// A struct with `deny_unknown_fields` could not be read after that.
+fn with_cosmos_fields(v: &mut Value) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(with_cosmos_fields),
+        Value::Object(o) => {
+            o.values_mut().for_each(with_cosmos_fields);
+            if COSMOS_SYSTEM.iter().any(|name| o.contains_key(*name)) {
+                o.entry("_attachments").or_insert("attachments/".into());
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Refusal(String);
+impl ser::Error for Refusal {
+    /// The message is from a `Serialize` outside Keyloom and can quote the value.
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Refusal("its own `Serialize` failed".into())
+    }
+}
+type Checked = Result<(), Refusal>;
+fn refuse<T>(reason: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal(reason.into()))
+}
+
+fn twice(name: &str) -> Checked {
+    refuse(format!("the name {name:?} occurs twice in one object"))
+}
+
+/// Walks a value the way an encoder does, and keeps nothing but the position.
+struct Check<'l> {
+    limits: &'l Limits,
+    /// After a refusal this stays at the part that was refused.
+    path: String,
+    level: usize,
+}
+impl Check<'_> {
+    fn integer(&self, v: impl TryInto<i64>) -> Checked {
+        let Some((min, max)) = self.limits.integers else {
+            return Ok(());
+        };
+        if v.try_into().is_ok_and(|v| (min..=max).contains(&v)) {
+            return Ok(());
+        }
+        refuse(format!("an integer must be from {min} to {max}"))
+    }
+    fn wide(&self) -> Checked {
+        if self.limits.bson {
+            return refuse("BSON has no 128-bit integers");
+        }
+        Ok(())
+    }
+    fn float(&self, v: f64) -> Checked {
+        if v.is_finite() || self.limits.non_finite {
+            return Ok(());
+        }
+        refuse("NaN and infinity cannot be stored")
+    }
+    /// A number from a `serde_json::Value`, as text.
+    fn number(&self, text: &str) -> Checked {
+        let v: f64 = text.parse().map_err(Refusal::custom)?;
+        if v.is_infinite() {
+            return refuse("the number is beyond the range of an f64");
+        }
+        if !text.contains(['.', 'e', 'E']) {
+            return self.integer(text.parse().unwrap_or(i128::MAX));
+        }
+        // The number that comes back has the digits that serde_json gives this f64. Rust itself can
+        // choose others: 562949953421312.25 is ...12.2 in one and ...12.3 in the other.
+        let stored = serde_json::Number::from_f64(v).map(|n| digits(&n.to_string()));
+        if self.limits.parsed && stored.is_some_and(|stored| digits(text) != stored) {
+            return refuse("it has more digits than an f64 holds");
+        }
+        Ok(())
+    }
+    fn name(&self, name: &str) -> Checked {
+        let l = self.limits;
+        if name == NUMBER {
+            return refuse("the name is reserved by serde_json");
+        }
+        if l.bson && name.contains('\0') {
+            return refuse("a BSON name cannot contain NUL");
+        }
+        if l.bson && EXTENDED_JSON.contains(&name) {
+            return refuse("bson reads this name as another type");
+        }
+        Ok(())
+    }
+    fn named(&mut self, name: &str, value: &(impl Serialize + ?Sized)) -> Checked {
+        let back = self.path.len();
+        let plain =
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let _ = match (plain, back) {
+            (false, _) => write!(self.path, "[{name:?}]"),
+            (true, 0) => write!(self.path, "{name}"),
+            (true, _) => write!(self.path, ".{name}"),
+        };
+        self.name(name)?;
+        value.serialize(&mut *self)?;
+        self.path.truncate(back);
+        Ok(())
+    }
+}
+/// The significant digits and the exponent, so that 1.50 equals 1.5 and 100.0 equals 1e2.
+fn digits(text: &str) -> (String, i64) {
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{}{part}", whole.trim_start_matches('-'));
+    let significant = all.trim_end_matches('0');
+    let zeros = (all.len() - significant.len()) as i64;
+    let digits = significant.trim_start_matches('0').to_owned();
+    if digits.is_empty() {
+        return (digits, 0);
+    }
+    // An exponent that does not fit cannot belong to a finite f64.
+    let exponent = exponent.parse().unwrap_or(i64::MAX / 2);
+    (digits, exponent - part.len() as i64 + zeros)
+}
+
+/// The parts of one container.
+struct Parts<'c, 'l> {
+    check: &'c mut Check<'l>,
+    kind: Kind,
+    back: (usize, usize),
+    next: usize,
+    name: String,
+    /// The names so far. A flattened map can repeat a field, and a tagged enum can repeat its tag.
+    /// Only one of the two would be kept.
+    fields: Vec<&'static str>,
+    keys: HashSet<String>,
+}
+#[derive(PartialEq)]
+enum Kind {
+    Plain,
+    Number,
+    /// JSON that somebody else wrote, as text.
+    Raw,
+    /// A type of the bson crate, which names its struct and its field `$date`.
+    Bson,
+}
+impl<'c, 'l> Parts<'c, 'l> {
+    fn new(check: &'c mut Check<'l>, kind: Kind, variant: Option<&str>) -> Result<Self, Refusal> {
+        let back = (check.path.len(), check.level);
+        // The name of a variant is an object around its values. A number is no container.
+        let container = !matches!(kind, Kind::Number | Kind::Raw);
+        check.level += usize::from(container) + usize::from(variant.is_some());
+        if check.level > MAX_DEPTH {
+            return refuse(format!("it is nested deeper than {MAX_DEPTH} levels"));
+        }
+        if let Some(name) = variant {
+            check.name(name)?;
+            let dot = if back.0 == 0 { "" } else { "." };
+            let _ = write!(check.path, "{dot}{name}");
+        }
+        Ok(Self {
+            check,
+            kind,
+            back,
+            next: 0,
+            name: String::new(),
+            fields: Vec::new(),
+            keys: HashSet::new(),
+        })
+    }
+    fn element(&mut self, value: &(impl Serialize + ?Sized)) -> Checked {
+        let back = self.check.path.len();
+        let _ = write!(self.check.path, "[{}]", self.next);
+        self.next += 1;
+        value.serialize(&mut *self.check)?;
+        self.check.path.truncate(back);
+        Ok(())
+    }
+    fn field(&mut self, name: &str, value: &(impl Serialize + ?Sized)) -> Checked {
+        match self.kind {
+            Kind::Plain => self.check.named(name, value),
+            Kind::Bson if name == "$scope" => value.serialize(&mut *self.check),
+            Kind::Bson => Ok(()),
+            Kind::Number => self.check.number(&key(value)?.0),
+            Kind::Raw if self.check.limits.parsed => {
+                refuse("`RawValue` is text, and the service stores no text")
+            }
+            Kind::Raw => {
+                let inner: Value = serde_json::from_str(&key(value)?.0).map_err(Refusal::custom)?;
+                inner.serialize(&mut *self.check)
+            }
+        }
+    }
+    fn done(self) -> Checked {
+        self.check.path.truncate(self.back.0);
+        self.check.level = self.back.1;
+        Ok(())
+    }
+}
+/// The text of a map key, and whether it was a string. The same types as in serde_json.
+fn key(value: &(impl Serialize + ?Sized)) -> Result<(String, bool), Refusal> {
+    let text = serde_json::to_string(value).map_err(Refusal::custom)?;
+    match text.as_bytes().first() {
+        Some(b'"') => Ok((serde_json::from_str(&text).map_err(Refusal::custom)?, true)),
+        Some(b'[' | b'{' | b'n') | None => refuse("a map key of this type cannot be stored"),
+        _ => Ok((text, false)),
+    }
+}
+
+macro_rules! scalars {
+    ($($f:ident($t:ty) $(: $($rule:ident)+)?;)*) => { $(
+        fn $f(self, _v: $t) -> Checked { $( $( scalars!(self _v $rule); )+ )? Ok(()) }
+    )* };
+    ($s:ident $v:ident wide) => { $s.wide()? };
+    ($s:ident $v:ident integer) => { $s.integer($v)? };
+    ($s:ident $v:ident float) => { $s.float(f64::from($v))? };
+}
+type Open<'c, 'l> = Result<Parts<'c, 'l>, Refusal>;
+impl<'c, 'l> Serializer for &'c mut Check<'l> {
+    type Ok = ();
+    type Error = Refusal;
+    type SerializeSeq = Parts<'c, 'l>;
+    type SerializeTuple = Parts<'c, 'l>;
+    type SerializeTupleStruct = Parts<'c, 'l>;
+    type SerializeTupleVariant = Parts<'c, 'l>;
+    type SerializeMap = Parts<'c, 'l>;
+    type SerializeStruct = Parts<'c, 'l>;
+    type SerializeStructVariant = Parts<'c, 'l>;
+    scalars! {
+        serialize_bool(bool); serialize_char(char); serialize_str(&str);
+        serialize_i8(i8): integer; serialize_i16(i16): integer; serialize_i32(i32): integer;
+        serialize_u8(u8): integer; serialize_u16(u16): integer; serialize_u32(u32): integer;
+        serialize_i64(i64): integer; serialize_u64(u64): integer;
+        serialize_i128(i128): wide integer; serialize_u128(u128): wide integer;
+        serialize_f32(f32): float; serialize_f64(f64): float;
+    }
+    /// JSON stores bytes as an array of numbers.
+    fn serialize_bytes(self, _: &[u8]) -> Checked {
+        Parts::new(self, Kind::Plain, None)?.done()
+    }
+    fn serialize_none(self) -> Checked {
+        Ok(())
+    }
+    fn serialize_some<T: Serialize + ?Sized>(self, v: &T) -> Checked {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> Checked {
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Checked {
+        Ok(())
+    }
+    fn serialize_unit_variant(self, _: &'static str, _: u32, _: &'static str) -> Checked {
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, v: &T) -> Checked {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        v: &T,
+    ) -> Checked {
+        let mut parts = Parts::new(self, Kind::Plain, None)?;
+        parts.field(variant, v)?;
+        parts.done()
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Open<'c, 'l> {
+        Parts::new(self, Kind::Plain, None)
+    }
+    fn serialize_tuple(self, _: usize) -> Open<'c, 'l> {
+        Parts::new(self, Kind::Plain, None)
+    }
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Open<'c, 'l> {
+        Parts::new(self, Kind::Plain, None)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        _: usize,
+    ) -> Open<'c, 'l> {
+        Parts::new(self, Kind::Plain, Some(variant))
+    }
+    fn serialize_map(self, _: Option<usize>) -> Open<'c, 'l> {
+        Parts::new(self, Kind::Plain, None)
+    }
+    fn serialize_struct(self, name: &'static str, _: usize) -> Open<'c, 'l> {
+        let kind = match name {
+            NUMBER => Kind::Number,
+            RAW => Kind::Raw,
+            "$codeWithScope" => Kind::Bson,
+            _ if EXTENDED_JSON.contains(&name) => Kind::Bson,
+            _ => Kind::Plain,
+        };
+        Parts::new(self, kind, None)
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        _: usize,
+    ) -> Open<'c, 'l> {
+        Parts::new(self, Kind::Plain, Some(variant))
+    }
+}
+macro_rules! elements {
+    ($($trait:ident::$f:ident),*) => { $(
+        impl ser::$trait for Parts<'_, '_> {
+            type Ok = ();
+            type Error = Refusal;
+            fn $f<T: Serialize + ?Sized>(&mut self, v: &T) -> Checked { self.element(v) }
+            fn end(self) -> Checked { self.done() }
+        }
+    )* };
+}
+elements!(
+    SerializeSeq::serialize_element,
+    SerializeTuple::serialize_element,
+    SerializeTupleStruct::serialize_field,
+    SerializeTupleVariant::serialize_field
+);
+macro_rules! fields {
+    ($($trait:ident),*) => { $(
+        impl ser::$trait for Parts<'_, '_> {
+            type Ok = ();
+            type Error = Refusal;
+            fn serialize_field<T: Serialize + ?Sized>(&mut self, name: &'static str, v: &T) -> Checked {
+                if self.kind == Kind::Plain {
+                    if self.fields.contains(&name) {
+                        return twice(name);
+                    }
+                    self.fields.push(name);
+                }
+                self.field(name, v)
+            }
+            fn end(self) -> Checked { self.done() }
+        }
+    )* };
+}
+fields!(SerializeStruct, SerializeStructVariant);
+impl ser::SerializeMap for Parts<'_, '_> {
+    type Ok = ();
+    type Error = Refusal;
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, name: &T) -> Checked {
+        let (name, string) = key(name)?;
+        if self.check.limits.bson && !string {
+            return refuse("a BSON map needs keys that are strings");
+        }
+        // A build with `arbitrary_precision` reads such a map as a number.
+        if name.starts_with("$serde_json::private::") {
+            return refuse(format!(
+                "serde_json reads the name {name:?} as another type"
+            ));
+        }
+        // The SDK sends no other key in its default, binary form.
+        let integer = name.parse::<i128>().is_ok() || name.parse::<u128>().is_ok();
+        if self.check.limits.cosmos_system && !string && !integer {
+            return refuse("a map on Cosmos DB needs keys that are strings or integers");
+        }
+        if self.check.limits.cosmos_system && COSMOS_SYSTEM.contains(&&*name) {
+            return refuse(format!(
+                "Cosmos DB adds an entry to a map with the key {name:?}"
+            ));
+        }
+        self.name = name;
+        Ok(())
+    }
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, v: &T) -> Checked {
+        let name = std::mem::take(&mut self.name);
+        if self.keys.contains(&name) {
+            return twice(&name);
+        }
+        self.field(&name, v)?;
+        self.keys.insert(name);
+        Ok(())
+    }
+    fn end(self) -> Checked {
+        self.done()
+    }
+}

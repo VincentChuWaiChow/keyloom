@@ -2,7 +2,11 @@
 //!
 //! Conditional writes need an app profile with single-cluster routing and single-row
 //! transactions. Send every read and write of a table to the same cluster.
-use crate::{Backend, Entity, Error, Key, Result, nonce};
+use crate::{
+    Backend, Entity, Error, Key, Limits, Result,
+    marshal::{JsonText, Marshaler},
+    nonce,
+};
 use bigtable_rs::{
     bigtable::{BigTable, RoutingMetadata, read_rows::decode_read_rows_response_to_vec},
     google::bigtable::v2::{
@@ -23,6 +27,8 @@ const REV: &[u8] = b"rev";
 /// A cell can hold 100 MB. The client's default of 4 MB would accept writes it cannot read back.
 const MAX_RESPONSE: usize = 128 << 20;
 
+/// One cell: <https://docs.cloud.google.com/bigtable/quotas#limits-data-size>
+const CODEC: JsonText = JsonText(Limits::TEXT.with_max_bytes(100 << 20));
 pub struct Bigtable {
     client: BigTable,
     table: String,
@@ -170,11 +176,12 @@ impl<T: Entity> Backend<T> for Bigtable {
             }
         }
         let (body, rev) = body.zip(rev).ok_or(Error::Corrupt)?;
-        Ok(Some((serde_json::from_slice(&body)?, rev)))
+        let body = String::from_utf8(body).map_err(|_| Error::Corrupt)?;
+        Ok(Some((CODEC.unmarshal(body)?, rev)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
         let version = nonce();
-        let payload = self.set(PAYLOAD, serde_json::to_vec(t)?);
+        let payload = self.set(PAYLOAD, CODEC.marshal(t)?.into_bytes());
         let rev = self.set(REV, version.clone().into_bytes());
         let written = match expected {
             None => {

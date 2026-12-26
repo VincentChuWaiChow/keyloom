@@ -1,6 +1,7 @@
 //! Typed single-entity operations. See the README for schema and consistency requirements.
 #![forbid(unsafe_code)]
 
+use marshal::{JsonText, Marshaler};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, future::Future, marker::PhantomData, sync::Mutex};
 
@@ -8,9 +9,12 @@ pub mod aws;
 pub mod azure;
 pub mod gcp;
 pub mod keys;
+pub mod marshal;
 #[cfg(feature = "mongo")]
 pub mod mongo;
 pub mod oracle;
+
+pub use marshal::Limits;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +34,10 @@ pub enum Error {
     Corrupt,
     #[error("JSON encoding or decoding failed")]
     Json(#[from] serde_json::Error),
+    /// The database could not give this entity back unchanged, so the write was not sent. The text
+    /// holds no field value, but `path` can hold a map key.
+    #[error("cannot store {path}: {reason}")]
+    Unstorable { path: String, reason: String },
     #[error("storage operation failed")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
@@ -320,18 +328,20 @@ fn nonce() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Reference implementation for local tests. One instance per entity collection.
+/// Reference implementation for local tests. One instance per entity collection. It stores JSON
+/// text of any size. To learn whether the databases hold an entity too, call [`Limits::check`].
 #[derive(Default)]
 pub struct Memory(Mutex<HashMap<Key, (String, String)>>);
+const CODEC: JsonText = JsonText(Limits::TEXT);
 impl<T: Entity> Backend<T> for Memory {
     type Version = String;
     async fn read(&self, k: &Key) -> Result<Option<(T, String)>> {
         let row = self.0.lock().map_err(|_| Error::Corrupt)?.get(k).cloned();
-        row.map(|(body, v)| Ok((serde_json::from_str(&body)?, v)))
+        row.map(|(body, v)| Ok((CODEC.unmarshal(body)?, v)))
             .transpose()
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
-        let body = serde_json::to_string(t)?;
+        let body = CODEC.marshal(t)?;
         let mut rows = self.0.lock().map_err(|_| Error::Corrupt)?;
         if rows.get(k).map(|r| &r.1) != expected {
             return Err(Error::Conflict);
