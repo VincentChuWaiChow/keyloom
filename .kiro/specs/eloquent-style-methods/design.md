@@ -333,4 +333,4 @@ Emulators cannot show failover, quotas or the contention of a real service. How 
 | Retry inside `save` | The edit was made outside the library, so a retry could only write the old edit over the newer record. |
 | Turn a conflict into success if the stored `rev` is our own | It costs a read after every conflict. It misses the case in which another client has already replaced or deleted the record. It cannot work on Cosmos DB, where the server makes the token. |
 | A setting for the number of rounds or a wait between them | The crate cannot sleep, and a caller can wait and call again. Add it when a measurement asks for it. |
-| Add `NotFound` without marking `Error` as `non_exhaustive` | A new variant breaks an exhaustive `match` either way. The entity mapping work plans two more variants. With the mark, callers adapt once. |
+| Add `NotFound` without marking `Error` as `non_exhaustive` | A new variant breaks an exhaustive `match` either way. The entity mapping work adds three more variants. With the mark, callers adapt once. |

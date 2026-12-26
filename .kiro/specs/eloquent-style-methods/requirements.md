@@ -233,7 +233,7 @@ These are possible, but they need a change to stored data, behave differently on
 
 ### Left to a separate entity mapping spec
 
-The table name, the connection, the key name and type, casts, accessors, mutators, date formats, and encrypted, enum and vector values. That spec is planned at `.kiro/specs/entity-mapping/` and is not in the repository yet.
+The table name, the connection, the key name and type, casts, accessors, mutators, date formats, and encrypted, enum and vector values. See [Entity mapping](../entity-mapping/requirements.md).
 
 ### Where the databases differ
 
