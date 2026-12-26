@@ -74,14 +74,14 @@ impl<T: Entity> Backend<T> for Cosmos {
         let row = r.into_model::<Row<T>>().map_err(Error::storage)?;
         Ok(Some((row.payload, v)))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&Etag>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&Etag>) -> Result<Etag> {
         let id = item_id(k);
         let data = Row {
             pk: k.partition().into(),
             id: id.clone(),
             payload: t,
         };
-        match expected {
+        let r = match expected {
             Some(v) => {
                 self.0
                     .replace_item(k.partition().to_owned(), &id, data, Some(guard(v)))
@@ -100,7 +100,9 @@ impl<T: Entity> Backend<T> for Cosmos {
                 failure(e)
             }
         })?;
-        Ok(())
+        version(r.headers()).ok_or_else(|| {
+            Error::storage(std::io::Error::other("stored, no version in the response"))
+        })
     }
     async fn remove(&self, k: &Key, v: &Etag) -> Result<()> {
         self.0

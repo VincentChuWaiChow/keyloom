@@ -50,6 +50,13 @@ use serde::{Deserialize, Serialize};
 struct Match {
     match_id: String,
     score: u32,
+    goals: Vec<String>,
+}
+
+impl Match {
+    fn new(match_id: &str) -> Self {
+        Self { match_id: match_id.into(), score: 0, goals: vec![] }
+    }
 }
 
 impl Entity for Match {
@@ -60,7 +67,7 @@ impl Entity for Match {
 
 async fn update() -> Result<()> {
     let repo = Repository::<Match, _>::new(Memory::default());
-    let game = Match { match_id: "M-1042".into(), score: 0 };
+    let game = Match::new("M-1042");
     repo.create(&game).await?;
     if let Some(mut row) = repo.get(&game.key()?).await? {
         row.value.score += 1;
@@ -70,9 +77,46 @@ async fn update() -> Result<()> {
 }
 ```
 
-An entity owns its immutable identity. A snapshot carries the original key and opaque concurrency token. Every create requires absence. Replace and delete require a current snapshot. A successful mutation consumes the validity of that token. Read again before another change. A rejected condition returns `Error::Conflict`, or `Error::Storage` when an earlier attempt of the same call may have committed. After a conflict, decide whether to reapply the business change to a fresh value. A transport failure can leave the outcome unknown. Reconcile by stable operation ID before replaying a business action.
+An entity owns its immutable identity. A snapshot carries the original key and opaque concurrency token. Every create requires absence. Replace and delete require a current snapshot. A successful mutation consumes the validity of that token. Read again before another change, or use `save`, which keeps the token current. A rejected condition returns `Error::Conflict`, or `Error::Storage` when an earlier attempt of the same call may have committed. After a conflict, decide whether to reapply the business change to a fresh value. A transport failure can leave the outcome unknown. Reconcile by stable operation ID before replaying a business action.
 
 The sample assumes globally unique match IDs within a collection. Key components are case-sensitive ASCII letters, digits, dash, underscore or dot, 1–128 bytes. Keep display names in the payload. Use a tenant-aware identity and enforce authorization in the service when IDs are tenant-local. Never route an entity using mutable region, round or bracket fields.
+
+### Shorthand in the style of Eloquent
+
+Five methods combine these steps. They work on every backend. Their names come from Laravel's Eloquent.
+
+```rust
+async fn play(repo: Repository<Match, Memory>, goal_id: String) -> Result<()> {
+    // firstOrNew, then save. The snapshot can be edited and saved again.
+    let mut game = repo.first_or_new(Match::new("M-1042")).await?;
+    game.value.score = 1;
+    repo.save(&mut game).await?;
+
+    // firstOrFail. A missing record is Error::NotFound.
+    let game = repo.first_or_fail(&Key::new("M-1042", "MATCH")?).await?;
+    println!("{}", game.value.score);
+
+    // firstOrCreate
+    let game = repo.first_or_create(Match::new("M-1043")).await?;
+    if game.was_recently_created() {
+        println!("new match");
+    }
+
+    // updateOrCreate. This change recognises its own earlier run, so it is safe to repeat.
+    repo.update_or_create(Match::new("M-1042"), |m| {
+        if !m.goals.contains(&goal_id) {
+            m.goals.push(goal_id.clone());
+            m.score += 1;
+        }
+    })
+    .await?;
+    Ok(())
+}
+```
+
+Unlike Eloquent, no write replaces a change that it has not seen. `save` returns `Error::Conflict` if another client wrote first. `first_or_create` and `update_or_create` read again and retry. After eight attempts in total they return `Error::Conflict`.
+
+`update_or_create` can run the change again after a lost race, so the change must only edit the entity it gets. After `Error::Storage` or a timeout around the call, the write may be stored, and calling again can count twice. The method documentation lists the two cases in which Cosmos DB or a service with the MongoDB protocol can apply a change twice within one call. [KL-13](docs/Keyloom-Specification.md) has the exact rules, and the [feature list](.kiro/specs/eloquent-style-methods/requirements.md#eloquent-feature-list) says which other Eloquent features fit.
 
 ## Select a backend
 

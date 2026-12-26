@@ -20,7 +20,7 @@ The code below and the adapter changes were compiled in a scratch copy on top of
 | At most 8 rounds | See [Number of rounds](#number-of-rounds). |
 | The change is `Fn(&mut T)`, not `FnMut` | It runs again after a lost race. A closure that empties a captured list would then lose data. With `Fn`, a closure that does this directly does not compile. One that uses a `Mutex` or a `Cell` still compiles, so the documentation warns about it. |
 | Run the change only on the entity that is written | Running it on the new entity first would report a bad key earlier. But a change such as `stock -= 1` would then fail on a new entity with stock 0, although the record exists. |
-| The Firestore adapter resends a commit that was aborted | `Conflict` keeps its meaning. See [Contention on Firestore](#contention-on-firestore). |
+| The Firestore adapter reads after an aborted commit, and resends it if its condition still holds | `Conflict` keeps its meaning. See [Contention on Firestore](#contention-on-firestore). |
 
 ## Architecture
 
@@ -37,7 +37,7 @@ flowchart TD
     W --> D
 ```
 
-The logic is in `src/lib.rs`. Each adapter changes what `write` returns. In Firestore this also changes the helpers `commit` and `commit_at`, which `remove` shares, and `commit` sends an aborted commit again. `Entity`, the stored formats and the Cargo features stay the same.
+The logic is in `src/lib.rs`. Each adapter changes what `write` returns. In Firestore the helpers `commit` and `commit_at`, which `remove` shares, become one function that also handles an aborted commit. `Entity`, the stored formats and the Cargo features stay the same.
 
 ### Order of work
 
@@ -124,7 +124,9 @@ fn write(&self, key: &Key, value: &T, expected: Option<&Self::Version>)
 
 When several clients write one document at once, Firestore can end a commit with `ABORTED`. The adapter reports that as `Storage` today. In a test on Google's emulator, `first_or_create` then failed with as few as three clients, with "Transaction lock timeout" after about two seconds.
 
-The adapter sends an aborted commit again, up to 5 times in total. By then the other client's write is stored, so Firestore answers with "already exists" or a failed precondition, which is a true conflict. With this change, 2, 3, 8 and 16 clients at once got no `Storage` in five rounds each, and no commit needed more than 4 attempts.
+The adapter reads the document after an aborted commit. If the condition of the commit no longer holds, another client was faster, and `Conflict` is the true answer. If it still holds, the adapter sends the same commit again, up to 5 times in total. In three runs with 8 clients and five rounds each, the read settled all 62 aborted commits, and none had to be sent again.
+
+The first version of this design sent the commit again without the read. The code review found that too weak. Some commits needed 4 attempts, and one used up all 5, probably because the resends competed with each other for the lock. The test also took about twice as long.
 
 A resend is only safe if an aborted commit was not stored. That is what the code means: gRPC [uses it](https://grpc.github.io/grpc/core/md_doc_statuscodes.html) for a transaction abort or a failed test-and-set, and the gRPC library never creates it itself. Google's [error guide](https://docs.cloud.google.com/firestore/native/docs/understand-error-codes) says to try again, and Google's own Node.js client resends plain commits, creates included, after `ABORTED`. No Google page was found that says outright that nothing was stored, and managed Firestore was not tested.
 
@@ -312,7 +314,7 @@ This spec stays in `.kiro/specs/` as the record of the reasons.
 | Every database | The shared contract calls all five methods with one probe key and removes its record. It checks altered keys, unsaved snapshots in `replace` and `delete`, and two saves without a read. | `tests/support/mod.rs`, run by each adapter's existing contract test and by `examples/verify_managed.rs` |
 | Contention on every database | Eight clients call `first_or_create`, then `update_or_create`, on one key at the same time. All calls succeed, and the count is right. | `tests/support/mod.rs`, local databases only |
 | Lost answers | `update_or_create` with a lost response returns `Storage` after one read and one write through the `Backend` trait, and the counter goes up by one. The SDK itself may send that write more than once. | `tests/failures/`, DynamoDB and Cosmos DB |
-| Missing token | Cosmos DB and Firestore accept a write and send no token. The result is `Storage`, and no other request follows. | `tests/failures/cosmos.rs`, `tests/gcp/` |
+| Missing token | Cosmos DB and Firestore accept a write and send no token. The result is `Storage`, and no other request follows. | `tests/failures/cosmos.rs`, `tests/failures/gcp.rs` |
 | Compile-time rules | A `compile_fail` documentation test shows that a closure that assigns to a captured variable is rejected. An entity without `Clone` is used in the tests. | `src/lib.rs`, `tests/eloquent.rs` |
 
 Running every short sequence needs no new dependency and gives the same failure every time. That is why this spec does not add a property-testing crate.

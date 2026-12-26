@@ -31,7 +31,7 @@ impl<T: Entity> Backend<T> for OracleNosql {
         let body = data.get_string("payload").ok_or(Error::Corrupt)?;
         Ok(Some((serde_json::from_str(&body)?, version.clone())))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&Version>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&Version>) -> Result<Version> {
         let req =
             PutRequest::new(&self.table).value(row(k).string("payload", serde_json::to_string(t)?));
         let req = match expected {
@@ -39,7 +39,14 @@ impl<T: Entity> Backend<T> for OracleNosql {
             None => req.if_absent(),
         };
         let res = req.execute(&self.handle).await.map_err(Error::storage)?;
-        res.version().map(|_| ()).ok_or(Error::Conflict)
+        match res.version() {
+            // The row is stored, but see `read` for what the SDK does with an empty version.
+            Some(v) if v.is_empty() => Err(Error::storage(std::io::Error::other(
+                "stored, no version in the response",
+            ))),
+            Some(v) => Ok(v.clone()),
+            None => Err(Error::Conflict),
+        }
     }
     async fn remove(&self, k: &Key, v: &Version) -> Result<()> {
         let result = DeleteRequest::new(&self.table, row(k))

@@ -32,8 +32,9 @@ impl<T: Entity> Backend<T> for Mongo {
         let v = row.get_str("rev").map_err(|_| Error::Corrupt)?.to_owned();
         Ok(Some((from_bson(data).map_err(Error::storage)?, v)))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<()> {
-        let row = doc! {"_id":id(k),"payload":to_bson(t).map_err(Error::storage)?,"rev":nonce()};
+    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
+        let rev = nonce();
+        let row = doc! {"_id":id(k),"payload":to_bson(t).map_err(Error::storage)?,"rev":&rev};
         if let Some(v) = expected {
             let r = self
                 .0
@@ -46,7 +47,7 @@ impl<T: Entity> Backend<T> for Mongo {
         } else {
             self.0.insert_one(row).await.map_err(failure)?;
         }
-        Ok(())
+        Ok(rev)
     }
     async fn remove(&self, k: &Key, v: &String) -> Result<()> {
         let r = self

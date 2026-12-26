@@ -75,8 +75,8 @@ async fn connect(addr: impl Display, options: &str, collection: &str) -> Mongo {
 async fn write(db: &Mongo, command: &str) -> Result<()> {
     let (key, rev) = (sample().key()?, "1".to_owned());
     match command {
-        "insert" => db.write(&key, &sample(), None).await,
-        "update" => db.write(&key, &sample(), Some(&rev)).await,
+        "insert" => db.write(&key, &sample(), None).await.map(drop),
+        "update" => db.write(&key, &sample(), Some(&rev)).await.map(drop),
         _ => Backend::<Match>::remove(db, &key, &rev).await,
     }
 }

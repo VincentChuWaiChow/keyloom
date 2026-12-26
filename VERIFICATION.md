@@ -98,24 +98,40 @@ CI starts no database and contacts no managed service. The integration results i
 
 25 December 2026 · Rust 1.100.1 · Linux x86-64 · DynamoDB, Cosmos DB, Oracle NoSQL and MongoDB from [compose.yaml](compose.yaml)
 
-`tests/failures/` covers KL-06 for every adapter. 47 tests need no database and 5 ignored tests need the local engines. All 52 passed. With the adapters from commit da2ad5f, 14 of them fail.
+`tests/failures/` covers KL-06 for every adapter. 56 tests need no database and 5 ignored tests need the local engines. All 61 passed. With the logic from before each fix put back into the adapters, 18 of them fail.
 
-| Finding on those adapters | Seen on | Result now |
+| Finding on the previous adapters | Seen on | Result now |
 |---|---|---|
 | DynamoDB: a committed create, replace or delete whose response was lost came back as `Conflict`, because the SDK resent it | DynamoDB Local | `Storage` |
 | Cosmos DB: the same | vNext emulator | `Storage` |
 | Cosmos DB: replace and delete in a deleted container came back as `Conflict` | vNext emulator | `Storage` |
 | Cosmos DB: a record with the id `.` or `..` could be created but not read. With `..`, `Backend::write` accepted a stale version and `Backend::remove` deleted the whole container | vNext emulator | Both ids work like any other. A record that was stored earlier under such an id stays unreadable |
-| Oracle NoSQL: a row without a value read as absent. A row with an empty version gave a snapshot whose replace and delete were unconditional | Scripted replies only | `Corrupt` |
-| Cosmos DB: a record with an empty ETag gave such a snapshot too. Over Gateway 2.0 the driver leaves out the condition | Scripted replies only | `Corrupt` |
+| Oracle NoSQL: a row without a value read as absent. A row, or the answer to a write, with an empty version gave a snapshot whose next replace and delete were unconditional | Scripted replies only | `Corrupt` for the row, `Storage` for the write |
+| Cosmos DB: a record, or the answer to a write, with an empty ETag gave such a snapshot too. Over Gateway 2.0 the driver leaves out the condition | Scripted replies only | The same |
 | Firestore: a replace or delete that was rejected during a brief outage came back as `Conflict`, although the caller's version was still current | Scripted replies only | `Storage` |
 
-The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 47 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
+The tests contact only loopback addresses. If `HTTP_PROXY` is set, `NO_PROXY` must include `localhost` and `127.0.0.1`. The 56 tests that need no database also passed in a network namespace that has only a loopback interface. Denied access, throttling and server errors are scripted replies. No managed service was tested.
 
 ```sh
 cargo test --locked --all-features --test failures
 cargo test --locked --all-features --test failures -- --include-ignored
 ```
+
+## Eloquent-style methods
+
+25 December 2026 · Rust 1.100.1 · Linux x86-64 · the images pinned in [compose.yaml](compose.yaml) and [compose.floci.yaml](compose.floci.yaml)
+
+These runs cover KL-13, the version that `Backend::write` returns, and how the Firestore adapter handles `ABORTED`.
+
+| Check | Result |
+|---|---|
+| `bash scripts/test-local.sh`, all six databases | 18 contract tests and the 61 tests under [Failure semantics](#failure-semantics) passed, none ignored. Each contract calls the five methods, then lets eight clients use `first_or_create` and `update_or_create` on one key at the same time. |
+| `bash scripts/test-local.sh floci` | 15 contract tests passed, none ignored. |
+| `tests/eloquent.rs`, no database | 7 passed. One test runs every sequence of five events around a call, such as a lost answer or a write by another client. |
+| `cargo test --locked`, default features | Passed, including both documentation tests. |
+| Records written by commit `da2ad5f` and by this version | On each of the six databases, both versions read, replaced and deleted each other's record, and rejected each other's stale tokens. A separate program checked this once. It is not in the repository. |
+
+Not tested: any managed service, a Cosmos DB partition split, merge or migration, and how long managed Firestore takes to abort a commit.
 
 ## How to interpret the evidence
 

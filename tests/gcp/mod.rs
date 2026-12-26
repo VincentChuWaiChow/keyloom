@@ -186,7 +186,7 @@ mod firestore {
     #[tokio::test]
     #[ignore = "requires the Firestore emulator at 127.0.0.1:18082"]
     async fn firestore_contract() -> Result<()> {
-        contract(&repository(emulator(), &unique()).await).await?;
+        local_contract(&repository(emulator(), &unique()).await).await?;
         accepts_every_key(&repository(emulator(), &unique()).await).await?;
         // Google's emulator enforces the 1 MiB limit of Standard edition.
         if use_floci() {
@@ -275,7 +275,7 @@ mod bigtable {
     #[ignore = "requires the Bigtable emulator at 127.0.0.1:18086"]
     async fn bigtable_contract() -> Result<()> {
         with_table(async |table| {
-            contract(&repository(EMULATOR, table, FAMILY)).await?;
+            local_contract(&repository(EMULATOR, table, FAMILY)).await?;
             accepts_every_key(&repository(EMULATOR, table, FAMILY)).await?;
             reads_back_a_large_record(&repository(EMULATOR, table, FAMILY)).await?;
             leaves_other_families_alone(table).await

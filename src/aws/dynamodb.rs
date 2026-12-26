@@ -134,10 +134,11 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
             text(&data, "rev")?.to_owned(),
         )))
     }
-    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<()> {
+    async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
+        let rev = nonce();
         let mut item = key(k);
         item.insert("payload".into(), Av::S(serde_json::to_string(t)?));
-        item.insert("rev".into(), Av::S(nonce()));
+        item.insert("rev".into(), Av::S(rev.clone()));
         for (name, value) in (self.project)(t)? {
             if name.is_empty()
                 || value.is_empty()
@@ -166,7 +167,7 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
             .send()
             .await
             .map_err(|e| undecided.error(e, PutItemError::is_conditional_check_failed_exception))?;
-        Ok(())
+        Ok(rev)
     }
     async fn remove(&self, k: &Key, v: &String) -> Result<()> {
         let undecided = Undecided::default();

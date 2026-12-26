@@ -87,8 +87,8 @@ async fn serve(replies: Vec<Reply>) -> (String, Requests) {
 async fn mutate<B: Backend<Match>>(db: &B, operation: &str, v: &B::Version) -> Result<()> {
     let key = sample().key()?;
     match operation {
-        "create" => db.write(&key, &sample(), None).await,
-        "replace" => db.write(&key, &sample(), Some(v)).await,
+        "create" => db.write(&key, &sample(), None).await.map(drop),
+        "replace" => db.write(&key, &sample(), Some(v)).await.map(drop),
         _ => db.remove(&key, v).await,
     }
 }
@@ -110,13 +110,15 @@ async fn rejects_an_unencodable_value<B: Backend<Unencodable>>(db: B, v: B::Vers
     let value = Unencodable::new();
     for expected in [None, Some(&v)] {
         let outcome = db.write(&value.key().unwrap(), &value, expected).await;
+        let outcome = outcome.map(drop);
         assert!(matches!(outcome, Err(Error::Json(_))), "{outcome:?}");
     }
 }
 
-/// All gRPC codes but OK and ALREADY_EXISTS, which is a conflict for a Firestore create.
-const FAILURES: [&str; 15] = [
-    "1", "2", "3", "4", "5", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+/// All gRPC codes but OK and the two that Firestore gives a meaning of their own, ALREADY_EXISTS and
+/// ABORTED.
+const FAILURES: [&str; 14] = [
+    "1", "2", "3", "4", "5", "7", "8", "9", "11", "12", "13", "14", "15", "16",
 ];
 
 #[cfg(feature = "firestore")]
@@ -125,7 +127,7 @@ mod firestore {
     use gcloud_sdk::{
         GoogleApi,
         google::firestore::v1::{
-            BatchGetDocumentsResponse, CommitRequest, CommitResponse, Document, Value,
+            BatchGetDocumentsResponse, CommitRequest, CommitResponse, Document, Value, WriteResult,
             batch_get_documents_response::Result as Lookup,
             firestore_client::FirestoreClient,
             precondition::ConditionType::{Exists, UpdateTime},
@@ -144,6 +146,7 @@ mod firestore {
         }
     }
     const V1: Timestamp = version(1);
+    const V2: Timestamp = version(2);
 
     async fn adapter(address: &str) -> Firestore {
         let client = GoogleApi::from_function_with_credentials(
@@ -182,11 +185,22 @@ mod firestore {
     fn missing() -> Reply {
         lookup(Some(Lookup::Missing(String::new())))
     }
+    /// The answer to a commit that gave the document this version.
+    fn committed(update_time: Option<Timestamp>) -> CommitResponse {
+        CommitResponse {
+            write_results: vec![WriteResult {
+                update_time,
+                ..Default::default()
+            }],
+            // Not the version of the document, so the adapter must not use it.
+            commit_time: Some(version(9)),
+        }
+    }
 
     /// Without its condition, a mutation would change another client's record.
     #[tokio::test]
     async fn firestore_sends_every_mutation_with_its_condition() -> Result<()> {
-        let (address, requests) = serve(vec![answer(CommitResponse::default())]).await;
+        let (address, requests) = serve(vec![answer(committed(Some(V2)))]).await;
         let db = adapter(&address).await;
         for operation in MUTATIONS {
             mutate(&db, operation, &V1).await?;
@@ -215,7 +229,7 @@ mod firestore {
                 matches!(outcome, Err(Error::Conflict)),
                 "{operation}: {outcome:?}"
             );
-            for replies in lost(CommitResponse::default(), &rejection) {
+            for replies in lost(committed(Some(V2)), &rejection) {
                 let case = format!("{operation}, {:?}", replies[0]);
                 let (address, requests) = serve(replies).await;
                 is_storage(
@@ -225,6 +239,67 @@ mod firestore {
                 assert_eq!(requests.lock().unwrap().len(), 1, "{case}");
             }
         }
+    }
+    /// ABORTED ends a commit that lost to other writers. It was not stored. The adapter sends it
+    /// again while the condition holds, at most five times in total.
+    #[tokio::test]
+    async fn firestore_aborted_commit() {
+        for operation in MUTATIONS {
+            let (held, others) = match operation {
+                "create" => (missing(), vec![stored(1)]),
+                _ => (stored(1), vec![stored(2), missing()]),
+            };
+            let aborted = |times| vec![[status("10"), held.clone()]; times].concat();
+            let mut cases = vec![
+                (aborted(4), "Ok", 9),
+                (aborted(5), "Err(Storage", 9),
+                (vec![status("10"), status("14")], "Err(Storage", 2),
+                (
+                    vec![status("10"), held.clone(), status("14")],
+                    "Err(Storage",
+                    3,
+                ),
+                (vec![status("10"), found(None, None)], "Err(Corrupt", 2),
+            ];
+            for other in others {
+                cases.push((vec![status("10"), other], "Err(Conflict", 2));
+            }
+            for (mut replies, expected, count) in cases {
+                let case = format!("{operation}, {replies:?}");
+                replies.push(answer(committed(Some(V2))));
+                let (address, requests) = serve(replies).await;
+                let outcome = mutate(&adapter(&address).await, operation, &V1).await;
+                let outcome = format!("{outcome:?}");
+                assert!(outcome.starts_with(expected), "{case}: {outcome}");
+                let requests = requests.lock().unwrap();
+                assert_eq!(requests.len(), count, "{case}");
+                // Every second request is a commit. A repeat equals the first, so it has the same
+                // condition.
+                let mut commits = requests.iter().step_by(2);
+                assert!(commits.all(|c| *c == requests[0]), "{case}");
+            }
+        }
+    }
+    #[tokio::test]
+    async fn firestore_write_takes_its_version_from_the_answer() -> Result<()> {
+        for version in [Some(V2), None] {
+            let (address, requests) = serve(vec![answer(committed(version))]).await;
+            let db = adapter(&address).await;
+            for expected in [None, Some(&V1)] {
+                match (
+                    db.write(&sample().key()?, &sample(), expected).await,
+                    version,
+                ) {
+                    (Ok(stored), Some(version)) if stored == version => {}
+                    // The write is stored, but nobody can use the record without a reload.
+                    (Err(Error::Storage(_)), None) => {}
+                    (outcome, _) => panic!("{version:?}: {outcome:?}"),
+                }
+            }
+            mutate(&db, "delete", &V1).await?;
+            assert_eq!(requests.lock().unwrap().len(), 3);
+        }
+        Ok(())
     }
     #[tokio::test]
     async fn firestore_provider_failure_is_a_storage_error() -> Result<()> {
@@ -286,15 +361,11 @@ mod firestore {
                 other => panic!("{case}: {other:?}"),
             }
         }
-        // Without a version, the read after a rejection cannot show that the condition failed.
-        let (address, _) = serve(vec![status("9"), found(text("{}"), None)]).await;
-        let outcome = mutate(&adapter(&address).await, "replace", &V1).await;
-        assert!(matches!(outcome, Err(Error::Corrupt)), "{outcome:?}");
         Ok(())
     }
     #[tokio::test]
     async fn firestore_unencodable_value_is_never_sent() {
-        let (address, requests) = serve(vec![answer(CommitResponse::default())]).await;
+        let (address, requests) = serve(vec![answer(committed(Some(V2)))]).await;
         rejects_an_unencodable_value(adapter(&address).await, V1).await;
         assert_eq!(requests.lock().unwrap().len(), 0);
     }
@@ -400,7 +471,7 @@ mod bigtable {
     }
     #[tokio::test]
     async fn bigtable_provider_failure_is_a_storage_error() -> Result<()> {
-        for code in FAILURES.into_iter().chain(["6"]) {
+        for code in FAILURES.into_iter().chain(["6", "10"]) {
             let (address, requests) = serve(vec![status(code)]).await;
             always_fails(adapter(&address), &"1".into(), code).await?;
             assert_eq!(requests.lock().unwrap().len(), 4, "{code}");

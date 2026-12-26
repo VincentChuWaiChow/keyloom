@@ -116,8 +116,11 @@ async fn every_operation(db: &OracleNosql) -> Result<[(&'static str, Result<()>)
     let read: Result<Option<(Match, _)>> = db.read(&key).await;
     Ok([
         ("read", read.map(|_| ())),
-        ("create", db.write(&key, &value, None).await),
-        ("replace", db.write(&key, &value, Some(&version)).await),
+        ("create", db.write(&key, &value, None).await.map(drop)),
+        (
+            "replace",
+            db.write(&key, &value, Some(&version)).await.map(drop),
+        ),
         ("delete", Backend::<Match>::remove(db, &key, &version).await),
     ])
 }
@@ -254,6 +257,34 @@ async fn only_an_unmet_condition_is_a_conflict() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A read after the write could return the version of another client's write.
+#[tokio::test]
+async fn write_takes_its_version_from_the_answer() -> Result<()> {
+    let (addr, seen) = serve(|_| ok(&[("rv", binary(b"v2")), ("ss", boolean(true))]));
+    let db = connect(addr, PATIENT).await?;
+    let old = b"v1".to_vec();
+    for expected in [None, Some(&old)] {
+        let new = db.write(&sample().key()?, &sample(), expected).await?;
+        assert_eq!(new, b"v2");
+    }
+    assert_eq!(ops(&seen), [PUT_IF_ABSENT, PUT_IF_VERSION]);
+    Ok(())
+}
+
+/// The SDK would send the next put or delete with an empty version unconditionally.
+#[tokio::test]
+async fn stored_write_with_an_empty_version_is_a_storage_error() -> Result<()> {
+    let (addr, _) = serve(|_| ok(&[("rv", binary(b"")), ("ss", boolean(true))]));
+    let [_, create, replace, delete] = every_operation(&connect(addr, PATIENT).await?).await?;
+    for (name, result) in [create, replace] {
+        assert!(
+            matches!(result, Err(Error::Storage(_))),
+            "{name}: {result:?}"
+        );
+    }
+    delete.1
 }
 
 #[tokio::test]
