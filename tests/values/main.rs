@@ -16,6 +16,7 @@ mod bson;
 mod compare;
 mod databases;
 mod table;
+mod typed;
 
 /// What a service does with a value.
 #[derive(Clone, Copy)]
@@ -43,6 +44,12 @@ trait Store {
     /// form, and types that the bson crate does not read.
     const OPTIONAL_KEYS: Expect<'static> = Same;
     const NOT_FROM_BSON: Expect<'static> = Same;
+    /// Whether each field is an attribute of its own.
+    const TYPED: bool = false;
+    /// What this database does with a row of the table.
+    fn expected<'a>(_name: &str, columns: [Expect<'a>; 3]) -> Expect<'a> {
+        columns[Self::COLUMN]
+    }
     /// Every call returns the same table.
     fn backend<T: Entity + 'static>(&self) -> impl Backend<T>;
     async fn drop_table(self) -> Result<()>;
@@ -89,7 +96,7 @@ impl<S: Store> Run<S> {
         });
         let refused_at: Vec<_> = refused_at.collect();
         let row = row(&format!("row-{}", self.rows), v);
-        let expected = columns[S::COLUMN];
+        let expected = S::expected(name, columns);
         self.entity(name, row, expected, &refused_at).await;
     }
     /// `refused_at` has the paths at which other databases refuse the entity. If it is empty, the
@@ -172,6 +179,9 @@ async fn every_value<S: Store>(store: S) -> Result<()> {
         failures: Vec::new(),
     };
     table::every_row(&mut run).await;
+    if S::TYPED {
+        typed::more_values(&mut run).await;
+    }
     // The table goes first, because the assertion ends the test.
     run.store.drop_table().await?;
     let (rows, failures) = (run.rows, run.failures);

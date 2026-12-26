@@ -22,7 +22,7 @@ The check in front is still needed. JSON text writes `Some(NaN)` and `None` in t
 
 **One trait, two stored forms.** `Marshaler` has one method for each direction. `JsonText` implements it for the databases that keep the payload as text, and `BsonValue` for MongoDB. The five adapters for JSON text share one implementation and differ only in their `Limits`. An adapter outside Keyloom can use `JsonText` or implement the trait. Cosmos DB does not implement it, because its SDK encodes the record itself. Its adapter runs the same steps.
 
-**One nesting limit for all services.** An entity can have 96 levels everywhere. MongoDB documents 100 levels, and `serde_json` reads 127. The four levels below 100 leave room for the record around the entity. With one number, an entity does not become too deep when it moves to another database.
+**One nesting limit for all services.** An entity can have 96 levels everywhere. MongoDB documents 100 levels, and `serde_json` reads 127. The four levels below 100 leave room for the record around the entity. With one number, an entity does not become too deep when it moves to another database. [ADR-0007](Keyloom-ADR-0007.md) later added an exception: typed attributes on DynamoDB hold 31 levels.
 
 **Documented limits count, even if a local server accepts more.** This is why Cosmos DB takes integers only up to 2<sup>53</sup> − 1 and Oracle NoSQL takes 64 bytes of key by default. A size that depends on an edition or a quota is left to the service.
 

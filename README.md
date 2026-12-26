@@ -140,7 +140,7 @@ fn fits_every_database() -> Result<()> {
 }
 ```
 
-This does not cover the index attributes of DynamoDB. [KL-14](docs/Keyloom-Specification.md#3-storage-and-failure-semantics) has the rules and the exceptions.
+This does not cover the index attributes of DynamoDB. Typed attributes have limits of their own: import `keyloom::Service` and call `aws::DynamoDbTyped::LIMITS.check`. [KL-14](docs/Keyloom-Specification.md#3-storage-and-failure-semantics) has the rules and the exceptions.
 
 ### Map an entity to a table and a provider
 
@@ -209,6 +209,8 @@ impl NamedConnection for Reporting {
 }
 ```
 
+On DynamoDB, `aws::DynamoDb` stores the entity as one string with JSON. Declare `aws::DynamoDbTyped` to store each field as a typed attribute, as PHP's `Marshaler` does, so that the AWS console and other programs can read it. Both read both forms, and a `replace` converts the record if it fits. First update every program that uses the table, because an older version of Keyloom cannot read typed attributes. They hold fewer values than JSON text: 31 levels, integers of 64 bits, and floats below 1e126.
+
 In a unit test, `Database::<Memory>::new(Default::default(), names)` applies the table rule and the limits of the service that the entity declares. [KL-15](docs/Keyloom-Specification.md#3-storage-and-failure-semantics) has the rules for table names and the limits of the mapping.
 
 ## Select a backend
@@ -219,7 +221,7 @@ Supply long-lived clients configured by the host for credentials, transport, tim
 
 | Module | Feature and constructor | Required shape | Conditional writes | Verification |
 |---|---|---|---|---|
-| `aws::dynamodb` | `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, JSON string `payload`, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
+| `aws::dynamodb` | `dynamodb` · `Dynamo::new(client, table)` | String partition key `pk`, string sort key `id`, `payload` as a JSON string or a map, string `rev`, optional projected string attributes | Attribute absence or UUID revision match | DynamoDB Local 3.3.2 |
 | `azure::cosmos` | `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator |
 | `gcp::firestore` | `firestore` · `Firestore::new(client, database, collection)` | Firestore in Native mode, JSON string `payload`, string `rev`, document name built from both key parts | Create if absent, then `update_time` match | Google's emulator and Floci |
 | `gcp::bigtable` | `bigtable` · `Bigtable::new(client, table, family, app_profile)` | Row key `pk#id`, one column family with the cells `payload` and `rev` | `CheckAndMutateRow` on the family, then on the newest `rev` | Google's emulator |

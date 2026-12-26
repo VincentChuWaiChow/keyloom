@@ -54,7 +54,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 - **Database**: one connection to one service, together with the table names of one environment.
 - **Named connection**: a connection that the host gives a name and a type of its own, such as a second AWS account.
 - **Adapter**: the code that runs repository operations on one service. It implements `Backend`.
-- **Marshaler**: the steps of an adapter that check, encode and decode an entity. In code, the trait `Marshaler` offers them for JSON text and BSON. The Cosmos DB adapter runs the same steps itself.
+- **Marshaler**: the steps of an adapter that check, encode and decode an entity. In code, the trait `Marshaler` offers them for JSON text and BSON. The adapters for Cosmos DB and for typed attributes on DynamoDB run the same steps themselves.
 - **Limits**: the values, record sizes and key lengths that one service can hold.
 - **Tagged enum**: a Rust enum that is stored with a field naming its variant, such as `"type": "card"`. An **untagged enum** is stored without that field, and a read tries one variant after the other.
 - **Flattened field**: a struct or map whose entries are stored directly in the object around it, through `#[serde(flatten)]`.
@@ -125,7 +125,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 
 1. WHEN a mapped entity is opened on an in-memory database, THE adapter SHALL apply the table rule of the declared service, and to the key and the payload both the limits of that service and those of JSON text, which the in-memory database stores.
 2. WHEN two repositories open the same physical table on one in-memory database, they SHALL see the same records.
-3. THE Keyloom crate SHALL offer a check that tells, without a connection, whether an entity fits every supported service. It SHALL cover the values, the encoded size, the decoding step, the comparison and the key length. It does not cover index attributes.
+3. THE Keyloom crate SHALL offer a check that tells, without a connection, whether an entity fits every supported service. It SHALL cover the values, the encoded size, the decoding step, the comparison and the key length. It does not cover index attributes or typed attributes on DynamoDB.
 
 ### Requirement 6: Store a value exactly or refuse it
 
@@ -137,7 +137,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 2. IF a value contains a NaN or infinite float and the stored form cannot hold it, THEN THE Marshaler SHALL return a local refusal.
 3. IF an integer is outside the range that the provider documents, THEN THE Marshaler SHALL return a local refusal.
 4. IF a map key cannot be stored, would be read back as another type, or occurs twice in one object, THEN THE Marshaler SHALL return a local refusal.
-5. IF a value is nested deeper than 96 levels, with the entity itself as level 1, THEN THE Marshaler SHALL return a local refusal. Keyloom uses this one number for every service, so that an entity can move.
+5. IF a value is nested deeper than 96 levels, with the entity itself as level 1, THEN THE Marshaler SHALL return a local refusal. Keyloom uses this one number for every service, so that an entity can move. The exception is typed attributes on DynamoDB, which hold 31 levels.
 6. IF the encoded record is larger than the service can ever hold, THEN THE Marshaler SHALL return a local refusal. Where the limit depends on an edition or a quota, the service decides.
 7. THE local refusal SHALL contain the reason and the path of the field, such as `group.scores[3]`. If it concerns the whole record or its key, it SHALL say so instead of giving a path.
 8. THE local refusal SHALL NOT contain a value, because errors are often logged. The text of a Serde error SHALL be left out where it can quote a value. A path can contain a map key, and the documentation SHALL say so.

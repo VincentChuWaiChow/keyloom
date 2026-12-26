@@ -239,15 +239,15 @@ mod aws {
         Client, Config,
         config::{BehaviorVersion, Credentials, Region},
         types::{
-            AttributeDefinition, BillingMode, GlobalSecondaryIndex, KeySchemaElement, KeyType,
-            Projection, ProjectionType, ScalarAttributeType,
+            AttributeDefinition, AttributeValue as Av, BillingMode, GlobalSecondaryIndex,
+            KeySchemaElement, KeyType, Projection, ProjectionType, ScalarAttributeType,
         },
     };
     use keyloom::aws::{
-        DynamoDb,
+        DynamoDb, DynamoDbTyped,
         dynamodb::{Dynamo, base_key},
     };
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     fn local_client() -> Client {
         let config = Config::builder()
             .behavior_version(BehaviorVersion::latest())
@@ -403,6 +403,169 @@ mod aws {
 
         let deleted = client.delete_table().table_name(&table).send().await;
         deleted.map_err(Error::storage)?;
+        Ok(())
+    }
+    /// One table can hold both forms of a record, and either marker reads both.
+    #[tokio::test]
+    #[ignore = "requires DynamoDB Local at 127.0.0.1:18000"]
+    async fn typed_contract() -> Result<()> {
+        let client = local_client();
+        let table = create_table(&client, Layout::Synthetic, 1).await?;
+        mapped::<DynamoDbTyped>(client.clone(), &table).await?;
+
+        let names = || TableNames::as_declared().exact::<Match>(&table);
+        let text = Database::<DynamoDb>::new(client.clone(), names());
+        let text = text.repository_here::<Match>().await?;
+        let typed = Database::<DynamoDbTyped>::new(client.clone(), names());
+        let typed = typed.repository_here::<Match>().await?;
+        let k = sample().key()?;
+        let get = || {
+            let request = client.get_item().table_name(&table);
+            let key = |v: &str| Av::S(v.into());
+            request.key("pk", key(k.partition())).key("id", key(k.id()))
+        };
+        let payload = async || {
+            let item = get().send().await.map_err(Error::storage)?.item.unwrap();
+            Ok::<_, Error>(item["payload"].clone())
+        };
+        text.create(&sample()).await?;
+        assert!(payload().await?.is_s());
+        let mut row = typed.get(&k).await?.unwrap();
+        assert_eq!(row.value, sample());
+        // The first write through the other marker converts the record.
+        typed.replace(&row).await?;
+        let map = payload().await?;
+        let map = map.as_m().unwrap();
+        assert_eq!(map["match_id"], Av::S(sample().match_id));
+        assert_eq!(map["score"], Av::N(sample().score.to_string()));
+        assert_eq!(
+            map["group"].as_m().unwrap()["region"],
+            Av::S(sample().group.region)
+        );
+        assert_eq!(in_bracket(typed.backend(), "UPPER").await?, 1);
+        // Another program can use one field in an expression.
+        let one = get().projection_expression("payload.score").send().await;
+        let one = one.map_err(Error::storage)?.item.unwrap();
+        assert_eq!(one["payload"].as_m().unwrap().len(), 1);
+        row = text.get(&k).await?.unwrap();
+        assert_eq!(row.value, sample());
+        text.replace(&row).await?;
+        assert!(payload().await?.is_s());
+
+        // Keyloom writes none of these, and a `replace` would change their type.
+        for other in [
+            Av::Ss(vec!["a".into()]),
+            Av::Ns(vec!["1".into()]),
+            Av::L(vec![]),
+        ] {
+            let field = |v| Av::M([("score".to_owned(), v)].into());
+            for payload in [field(other.clone()), other] {
+                let request = client.put_item().table_name(&table);
+                let request = request
+                    .item("pk", Av::S(k.partition().into()))
+                    .item("id", Av::S(k.id().into()))
+                    .item("rev", Av::S("1".into()))
+                    .item("payload", payload);
+                request.send().await.map_err(Error::storage)?;
+                assert!(typed.get(&k).await.is_err());
+                assert!(text.get(&k).await.is_err());
+            }
+        }
+        fits_one_form_only(&client, &table).await?;
+        fills_the_item(&client, &table).await?;
+        let deleted = client.delete_table().table_name(&table).send().await;
+        deleted.map_err(Error::storage)?;
+        Ok(())
+    }
+    /// A `replace` converts a record only if the value fits the new form.
+    async fn fits_one_form_only(client: &Client, table: &str) -> Result<()> {
+        #[derive(Debug, serde::Serialize, serde::Deserialize)]
+        struct Any(BTreeMap<String, serde_json::Value>);
+        impl Entity for Any {
+            fn key(&self) -> Result<Key> {
+                Key::new("ANY", "1")
+            }
+        }
+        let adapter = || Dynamo::new(client.clone(), table);
+        let text = Repository::new(adapter());
+        let typed = Repository::new(adapter().with_typed_attributes());
+        let deep = (0..40).fold(serde_json::json!(1), |v, _| serde_json::json!([v]));
+        let long = serde_json::json!(vec![true; 100_000]);
+        for (value, writes, other) in [(deep, &text, &typed), (long, &typed, &text)] {
+            let any = Any([("v".to_owned(), value)].into());
+            writes.create(&any).await?;
+            let row = other.get(&any.key()?).await?.unwrap();
+            assert_eq!(row.value.0, any.0);
+            let replaced = other.replace(&row).await;
+            assert!(matches!(replaced, Err(Error::Unstorable { .. })));
+            other.delete(&row).await?;
+        }
+        Ok(())
+    }
+    /// The size that Keyloom counts is the size that DynamoDB Local counts, also for numbers.
+    async fn fills_the_item(client: &Client, table: &str) -> Result<()> {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Full {
+            id: String,
+            numbers: Vec<f64>,
+            nested: BTreeMap<String, Vec<Option<bool>>>,
+            pad: String,
+        }
+        impl Entity for Full {
+            fn key(&self) -> Result<Key> {
+                Key::new("FULL", &self.id)
+            }
+        }
+        let shapes = [
+            1.0,
+            12.0,
+            0.1,
+            1.23,
+            -123.456,
+            1e100,
+            1.5e-129,
+            0.1 + 0.2,
+            1e15 + 0.3,
+        ];
+        let numbers = (0..27_000).map(|i| shapes[i % shapes.len()] * f64::from(i as u32 % 7));
+        let full = |pad: usize| Full {
+            id: format!("{pad:06}"),
+            numbers: numbers.clone().collect(),
+            nested: [("a".into(), vec![None, Some(true)]), ("b".into(), vec![])].into(),
+            pad: "x".repeat(pad),
+        };
+        let typed = Dynamo::new(client.clone(), table).with_typed_attributes();
+        let repo = Repository::new(typed);
+        let (mut fits, mut too_long) = (0, 400 << 10);
+        repo.create(&full(fits)).await?;
+        while too_long - fits > 1 {
+            let pad = (fits + too_long) / 2;
+            match repo.create(&full(pad)).await {
+                Ok(()) => fits = pad,
+                Err(Error::Unstorable { .. }) => too_long = pad,
+                Err(e) => return Err(e),
+            }
+        }
+        assert!(fits > 1000, "{fits}");
+        // One more byte is too much for the database as well.
+        let key = |v: String| Av::S(v);
+        let request = client.get_item().table_name(table);
+        let request = request.key("pk", key("FULL".into()));
+        let request = request.key("id", key(format!("{fits:06}")));
+        let mut item = request.send().await.map_err(Error::storage)?.item.unwrap();
+        let put = |item| {
+            client
+                .put_item()
+                .table_name(table)
+                .set_item(Some(item))
+                .send()
+        };
+        put(item.clone()).await.map_err(Error::storage)?;
+        let Some(Av::S(rev)) = item.get_mut("rev") else {
+            panic!("no rev");
+        };
+        rev.push('x');
+        assert!(put(item).await.is_err());
         Ok(())
     }
     #[tokio::test]

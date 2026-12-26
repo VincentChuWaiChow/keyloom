@@ -106,12 +106,12 @@ Three pull requests. Marshalling comes first, because it stops new records from 
 
 ### Pull request 3: typed attributes on DynamoDB
 
-- [ ] 12. Store typed attributes in the tables that ask for them
-  - [ ] 12.1 Read both forms of `payload`, and release that first
+- [x] 12. Store typed attributes in the tables that ask for them
+  - [x] 12.1 Read both forms of `payload`, in a commit of its own that can be released first
     - _Requirements: 13.2, 13.5_
-  - [ ] 12.2 Add the marker `aws::DynamoDbTyped` with its own limits, and write the map form for entities that declare it
+  - [x] 12.2 Add the marker `aws::DynamoDbTyped` with its own limits, and write the map form for entities that declare it
     - _Requirements: 13.1, 13.3, 13.4, 13.6_
-  - [ ] 12.3 Run the table of difficult values and the shared contract with both forms, and read rows of one form through the other marker
+  - [x] 12.3 Run the table of difficult values and the shared contract with both forms, and read rows of one form through the other marker
     - _Requirements: 13.2, 13.4_
 
 ## Notes

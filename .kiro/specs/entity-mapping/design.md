@@ -44,9 +44,9 @@ No managed cloud service was used. The scratch copy is not part of this pull req
 | Table names have no default naming | A forgotten prefix would let staging write to production. `TableNames::as_declared()` says it out loud. |
 | Check first, then encode, decode and compare | Decoding finds records that cannot be read. Comparing what both entities write finds a field that got lost. Neither finds `Some(NaN)`, which JSON text writes like `None`. The check finds that. |
 | The limits belong to the service | One place per database. The in-memory store can apply the limits of another service. |
-| Refuse what the service documents that it cannot hold | A size limit that depends on an edition or a quota is left to the service. Three rules are stricter on purpose than what the local servers accept: 96 levels of nesting everywhere, integers up to 2<sup>53</sup> − 1 on Cosmos DB, and 64 bytes of key on Oracle NoSQL. The first lets an entity move. The other two follow the provider's documentation, because a local test cannot find the problem. A few other refusals also catch values that work today, because the check cannot tell them apart. The table of [newly refused values](#newly-refused-values) says where. |
+| Refuse what the service documents that it cannot hold | A size limit that depends on an edition or a quota is left to the service. Some rules are stricter on purpose than what the local servers accept: 96 levels of nesting everywhere except in typed attributes on DynamoDB, integers up to 2<sup>53</sup> − 1 on Cosmos DB, 64 bytes of key on Oracle NoSQL, and integers of 64 bits in typed attributes on DynamoDB. The first lets an entity move. The rules for Cosmos DB and Oracle NoSQL follow the provider's documentation, because a local test cannot find the problem. The last exists because a `serde_json::Value` cannot hold a larger integer in every build. A few other refusals also catch values that work today, because the check cannot tell them apart. The table of [newly refused values](#newly-refused-values) says where. |
 | No macro | The declaration is four lines. ADR-0001 defers macros. |
-| `Marshaler` is a trait, although nothing in Keyloom is generic over it yet | Vince asked for interfaces, and a host can use it in an adapter of its own. JSON text and BSON implement it, and typed attributes will be the third form. Cosmos DB does not, because its SDK encodes the row itself. Its adapter runs the same steps. |
+| `Marshaler` is a trait, although nothing in Keyloom is generic over it yet | Vince asked for interfaces, and a host can use it in an adapter of its own. JSON text and BSON implement it. Cosmos DB does not, because its SDK encodes the row itself, and neither do typed attributes on DynamoDB, because the adapter also needs their size. Both adapters run the same steps. |
 
 ## Architecture
 
@@ -133,7 +133,7 @@ pub struct Limits { /* private */ }
 impl Limits {
     /// JSON text of any size.
     pub const TEXT: Self;
-    /// The strictest rule of every service.
+    /// The strictest rule of every service, apart from typed attributes on DynamoDB.
     pub const PORTABLE: Self;
     pub const fn with_max_bytes(self, bytes: usize) -> Self;
     pub const fn with_max_key_bytes(self, bytes: usize) -> Self;
@@ -272,6 +272,7 @@ Keyloom does not offer this as a registry. A registry needs either a closed list
 | Marker | `ID` | Connection | Table rule, from the provider's documentation, its server or its SDK |
 |---|---|---|---|
 | `aws::DynamoDb` | `aws/dynamodb` | `Client` | 3 to 255 of letters, digits, `_`, `-`, `.` |
+| `aws::DynamoDbTyped` | `aws/dynamodb-typed` | `Client` | The same |
 | `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` or control characters, not `.` or `..`, no space at the end |
 | `gcp::FirestoreNative` | `gcp/firestore` | `FirestoreDatabase` | 1 to 1500 bytes without `/`, and not `.`, `..` or `__x__` |
 | `gcp::CloudBigtable` | `gcp/bigtable` | `BigtableInstance` | 1 to 50 of letters, digits, `_`, `-`, `.`, not starting with `-` or `.` |
@@ -319,9 +320,9 @@ An error message never quotes a value. The text of a Serde error is kept only wh
 
 In memory, an entity that declares MongoDB has to follow the rules for JSON text as well. NaN is refused there, although MongoDB stores it.
 
-`Limits::PORTABLE` is the strictest of all, with a key of 64 bytes and 1 KiB of the DynamoDB item kept free for the fields beside the payload. `Limits::PORTABLE.check(&entity)` tells in a unit test whether an entity fits everywhere.
+`Limits::PORTABLE` is the strictest of all, apart from [typed attributes on DynamoDB](#typed-attributes-on-dynamodb), with a key of 64 bytes and 1 KiB of the DynamoDB item kept free for the fields beside the payload. `Limits::PORTABLE.check(&entity)` tells in a unit test whether an entity fits everywhere.
 
-The nesting limit is one number for all services, so that an entity can move. MongoDB documents 100 levels and `serde_json` reads 127. The limit of 96 leaves room for the row around the entity.
+The nesting limit is one number for all services, so that an entity can move. Only [typed attributes on DynamoDB](#typed-attributes-on-dynamodb) hold fewer levels. MongoDB documents 100 levels and `serde_json` reads 127. The limit of 96 leaves room for the row around the entity.
 
 **The same result in every build.** Cargo turns on a feature of a library for the whole program. The Oracle SDK turns on `serde_json/arbitrary_precision`. The parser then hands out some numbers as a map, and a float inside a tagged, untagged or flattened type cannot be read. In such a build the text is first parsed into a `serde_json::Value`. Every number in it that is written as a float then gets the notation of an `f64`, if that has the same digits, because `serde_json` hands out only that notation as a number. An integer stays as it is, so that a `u128` can be read. If this way fails, the text is read directly, as today. An integer beyond 64 bits in a `serde_json::Value` inside a flattened type needs that. On MongoDB, numbers inside a `serde_json::Value` are turned back into plain BSON numbers before the write.
 
@@ -351,14 +352,14 @@ These values are stored and read back slightly differently.
 | A number in an untagged enum that has another number variant before it, such as `I(5)` behind `F(f64)` | The first variant that matches, `F(5.0)`, if it holds the same number. Behind an `f32`, the digits that it writes count, so 1700000100 comes back as 1700000128. | Everywhere, as today |
 | `-0.0` | `0.0` | Cosmos DB, as today |
 | A field `_attachments` that is `None` and left out, in a struct with a field `_etag`, `_rid`, `_self` or `_ts` | `Some("attachments/")` | Cosmos DB, as today |
-| A whole float such as `1.0`, inside a `serde_json::Value`, a `bson::Bson` or an untagged enum with an integer variant | `1` | Cosmos DB, as today |
+| A whole float such as `1.0`, inside a `serde_json::Value`, a `bson::Bson` or an untagged enum with an integer variant | `1`. For an `f32` in the text form of Cosmos DB and in typed attributes on DynamoDB, the digits that it writes count, so 1700000128 comes back as 1700000100. | Cosmos DB, as today |
 | An integer beyond 2<sup>53</sup> that is also the value or the shortest notation of an `f64`, such as 2<sup>60</sup>, in one of those three types and written by an older version | The same number as a float. An untagged enum can come back as another variant, and `replace` stores what was read. If that variant holds an `f32`, the number loses digits. | Cosmos DB, new |
 | `Bson::Int64` that fits 32 bits | `Bson::Int32` | The databases without BSON, as today. New on Cosmos DB with the binary form |
 | A number with more digits than an `f64` holds, inside a `serde_json::Value`. Only a build with `arbitrary_precision` can have one. | Itself in such a build, rounded in another | JSON text, as today |
 | `1.50`, `1E2` or `-0` inside a `serde_json::Value`, or in another type that keeps the text of a number, such as a `rust_decimal::Decimal` with its module `arbitrary_precision`. Only in a build with `arbitrary_precision`. | `1.5`, `100.0` or `-0.0`, which that build does not treat as equal. A decimal keeps its value and loses zeros at the end. With more than 15 digits and such zeros it can be refused. Store it as a string if that matters. On Cosmos DB `1.5`, `100` or `0` | Cosmos DB, as today. New on the others |
 | A number in the `serde_json::Value` variant of an untagged enum that has another number variant before it, in a build with `arbitrary_precision` | The first variant that matches, as in every other build. In an old record, a number that this variant cannot hold exactly then loses digits or reads as infinity. A write of it is refused. | Everywhere, new in such a build |
 | `serde_json::value::RawValue` | The same JSON, but spaces, the order of names and the notation of numbers can change, and of a repeated name only one is kept | JSON text in a build with `arbitrary_precision`, new |
-| The order in a map type that keeps one, such as `IndexMap` | Possibly sorted by name | Cosmos DB, and JSON text in a build with `arbitrary_precision` |
+| The order in a map type that keeps one, such as `IndexMap` | Possibly sorted by name. Typed attributes on DynamoDB are always sorted. | Cosmos DB, typed attributes on DynamoDB, and JSON text in a build with `arbitrary_precision` |
 
 The first row covers many cases, because Keyloom cannot see the intention behind such code. Examples:
 
@@ -366,6 +367,7 @@ The first row covers many cases, because Keyloom cannot see the intention behind
 - A field with `skip` reads back as its default.
 - A flattened `Option` that is `None` reads back as `Some`, if all fields inside are optional.
 - The entries of a flattened map move into a flattened `Option` that is declared before it, if they fill all of its fields that are not optional.
+- An entry of a flattened map that has the name of another variant of a flattened enum beside it can become the enum, and the enum an entry, if its name sorts first and both values fit. This concerns stores that read entries in the order of their names: always typed attributes on DynamoDB, JSON text in a build with `arbitrary_precision`, and possibly Cosmos DB. The check does not notice it, because both values are written in the same way.
 - An untagged enum reads back as the first variant that matches, if that variant writes the same or adds only nulls.
 - A `bson::Document` with a name such as `$oid` reads back as an `ObjectId`, if the content fits.
 - A `with` module that keeps whole seconds loses the rest.
@@ -389,7 +391,7 @@ A write of these values usually succeeds today and returns `Unstorable` in the f
 | A time or a duration that is stored as a float with fractions of a second, such as `TimestampSecondsWithFrac` and `DurationSecondsWithFrac` of `serde_with`, if it writes another number after the read. In one test these were 6 to 7 of 100 timestamps and 2 of 100 durations. | Everywhere | It moves by some nanoseconds. | The value changes. Whether it does depends on the value, so use a format with whole numbers or a string. |
 | A `HashMap` or `HashSet` that is stored as one text, if that text is not JSON and has other separators than those of step 5, or if it is compressed, encrypted or encoded as Base64. Whether it is refused depends on chance. | Everywhere | It works. | Another order looks like another value. Use a `BTreeMap` or `BTreeSet`. |
 | An object in an untagged enum that holds `-0.0` or a whole float, if an earlier variant takes an integer and has fewer fields | Cosmos DB | It comes back as the earlier variant, without the other fields. | The service returns `-0.0` as `0`. |
-| The `f32` 7.038531e-26 and its negative. No other `f32` is concerned. | In a tagged, untagged or flattened type: everywhere except MongoDB. In a plain field: Cosmos DB, in a build without `arbitrary_precision`. | In such a type, the last digit changes. The plain field comes back unchanged. | serde and `serde_json` read it through an `f64`, and it is rounded twice. |
+| The `f32` 7.038531e-26 and its negative. No other `f32` is concerned. | In a tagged, untagged or flattened type: everywhere except MongoDB. In a plain field: Cosmos DB and typed attributes on DynamoDB, in a build without `arbitrary_precision`. | In such a type, the last digit changes. The plain field comes back unchanged. | serde and `serde_json` read it through an `f64`, and it is rounded twice. |
 | Names of Extended JSON, in a map or as a field | MongoDB | Most cannot be read or change. Some come back unchanged, such as a valid `$oid`. | The driver stores another type. |
 | Integers above `i64::MAX` inside a `serde_json::Value` | MongoDB, in a build with Oracle | Stored as a map with a private name of `serde_json` | BSON has no such integer. In other builds the write fails today. |
 | 97 levels of nesting or more | Everywhere | JSON text can be read up to 127 levels, and a `RawValue` at any depth, Cosmos DB up to at least 102 and MongoDB up to 179. Beyond 127, JSON text is stored and cannot be read. | One limit for all services |
@@ -405,7 +407,7 @@ A write of these values usually succeeds today and returns `Unstorable` in the f
 | Two flattened maps in one struct, or a flattened map declared before a flattened struct | Everywhere | The first map comes back with the entries of the other part as well. | The value changes, and it could not be written again. Declare one map, and declare it last. |
 | A flattened map beside a flattened enum that is untagged or has a `tag` without `content`, or beside a flattened struct that itself has a flattened field, in any order | Everywhere | The map comes back with the entries of the other part as well, even if it was empty. | The same. Put one of the two into a field with a name. This changes the stored form, so convert existing records. |
 | A map key that starts with `$serde_json::private::` | Everywhere | It depends on the features of the build. | A build with `arbitrary_precision` reads the map as a number. |
-| A 128-bit integer, or a map with integer keys, in a tagged, untagged or flattened type | JSON text and Cosmos DB | The record cannot be read. | serde does not support it. |
+| A 128-bit integer, or a map with integer keys, in a tagged, untagged or flattened type | JSON text, Cosmos DB and typed attributes on DynamoDB. For typed attributes, and for Cosmos DB in a build without the MongoDB driver, it also concerns an enum with `tag` and `content`, if the name of the content sorts before the tag. | The record cannot be read. | serde does not support it. With `tag` and `content`, the entries are read there in the order of their names. |
 | A float in a tagged, untagged or flattened type, if this or another such type in the record has a `serde_json::Value` with an integer beyond 64 bits. Only a build with `arbitrary_precision` can have one. | JSON text | The record cannot be read. | No way of reading supports both. |
 | A skipped field without a default, or a `Deserialize` that does not match | Everywhere | The record cannot be read. | It would be stuck. |
 | A key field that serde skips | Everywhere | A read returns `InvalidKey` or `KeyMismatch`. | It would be stuck. |
@@ -427,9 +429,9 @@ In the scratch copy, both versions wrote the same bytes for all test entities on
 
 ### Typed attributes on DynamoDB
 
-Vince chose this on 26 December 2026. It is not built or tested yet beyond the measurements below.
+Vince chose this on 26 December 2026. [ADR-0007](../../../docs/Keyloom-ADR-0007.md) explains the decisions, and KL-14 has the rules.
 
-A second marker for the same database, `aws::DynamoDbTyped`, writes `payload` as a map (`M`) instead of a string (`S`). An entity opts in by declaring it. The marker has limits of its own, so the in-memory store applies them in tests too.
+A second marker for the same database, `aws::DynamoDbTyped`, writes `payload` as a map (`M`) instead of a string (`S`). An entity opts in by declaring it, and JSON has to write it as an object. The marker has limits of its own, so the in-memory store applies them in tests too.
 
 | | `payload` as `S`, today | `payload` as `M` |
 |---|---|---|
@@ -437,13 +439,23 @@ A second marker for the same database, `aws::DynamoDbTyped`, writes `payload` as
 | Conditions and updates on a field | No | Possible, but Keyloom has no method for them yet |
 | Size of the sample `Match` | 186 bytes | 159 bytes |
 | Size of an order with 20 lines | 2,734 bytes | 2,183 bytes |
-| 128-bit integers | Stored | Refused |
+| Integers beyond 64 bits | Stored | Refused |
 | Floats of 1e126 and more, or nonzero below 1e-130 | Stored | Refused |
 | Nesting | 96 levels | 31 levels, `payload` included |
+| Names of fields and map keys | Any | 1 to 65,535 bytes |
+| `serde_json::value::RawValue` | Stored | Refused |
 
 A table index needs a top-level attribute in both forms, so `index_attributes` stays.
 
-The reader accepts both forms, whichever marker is used, so the rows of one table can be mixed. It has to reach every program that reads the table before the first program writes the new form. A version without it returns `Corrupt` for such a row.
+The reader accepts both forms, whichever marker is used, so the rows of one table can be mixed. It has to reach every program that reads the table before the first program writes the new form. A version without it returns `Corrupt` for such a row. No version of Keyloom has been published, so the reader is a commit of its own before the writer, and a program that needs the time between them can take only the first one.
+
+DynamoDB can return a number as a plain decimal: `1.0` as `1`, `-0.0` as `0` and `1e21` with all its zeros. DynamoDB Local does that for a top-level attribute, and returns the numbers inside a map as they were sent. The adapter accepts both. It brings the numbers into one form before step 4 and after each read. A whole `f64` within 64 bits becomes the integer with its exact value, and an `f32` the integer that its shortest digits give. A type that expects a float still reads one. The [accepted changes](#accepted-changes) and [newly refused values](#newly-refused-values) for whole floats, the notation of numbers and the order of a map on Cosmos DB therefore apply here too. Integers beyond 2<sup>53</sup> stay integers.
+
+DynamoDB does not keep the order of a map. The adapter sorts the entries by name before step 4 and after each read, so that a record reads the same every time and in every build. Without that, a build with MongoDB would read them in a random order, because its driver turns on `serde_json/preserve_order`.
+
+A `replace` converts a record only if the value fits the new form. Otherwise it returns `Unstorable`, and the record can still be read and deleted. This can happen in both directions, because the JSON text of a typed record can be larger than 400 KiB.
+
+Measured on DynamoDB Local 3.3.2: 31 nested lists and maps are accepted and 32 refused, an empty name inside a map is refused, and a nonzero number below 1e-130 is refused. A name of more than 50,000 bytes gets an internal error there, although AWS documents 64 KB, so the write returns `Storage`. The documentation calls the size of a number approximate. The local server counts it exactly as KL-14 says, and an item filled by that rule is accepted, while one more byte is refused. The managed service may count a number differently. It would then refuse a record just below the limit, and the write returns `Storage`.
 
 ## Correctness Properties
 
@@ -462,7 +474,7 @@ The reader accepts both forms, whichever marker is used, so the rows of one tabl
 **Property 5: One table per name.** *For any* two entities that declare the same table, one `Database` opens them on the same physical table.
 **Validates: Requirements 4.1, 4.3, 5.2**
 
-**Property 6: Portable means portable.** *For any* entity that `Limits::PORTABLE.check` accepts, every built-in service with its default limits accepts it, apart from index attributes and the cases in [known limits 12 and 13](#known-limits).
+**Property 6: Portable means portable.** *For any* entity that `Limits::PORTABLE.check` accepts, every built-in service with its default limits accepts it, apart from `aws::DynamoDbTyped`, index attributes and the cases in [known limits 12 and 13](#known-limits).
 **Validates: Requirements 5.3**
 
 **Property 7: Old data stays readable.** *For any* record that the previous version wrote and could read, the new version reads the same value, and the other way round, apart from the [accepted changes](#accepted-changes) and [known limits 14 and 15](#known-limits).
@@ -532,7 +544,7 @@ KL-13 and ADR-0004 belong to Eloquent-style methods. If KL-14 or KL-15 is taken 
 
 | Layer | What it covers | Where |
 |---|---|---|
-| Values | A table of difficult values, one row per value, through every adapter. The expected outcome is "same", "refused at this path" or an accepted change. Every accepted record is read and then replaced unchanged. Checks Properties 1, 2 and 6. A secret value in a record that cannot be decoded checks Property 8. | `tests/values/`. In memory by default, and on every local database. On Cosmos DB with both forms |
+| Values | A table of difficult values, one row per value, through every adapter. The expected outcome is "same", "refused at this path" or an accepted change. Every accepted record is read and then replaced unchanged. Checks Properties 1, 2 and 6. A secret value in a record that cannot be decoded checks Property 8. | `tests/values/`. In memory by default, and on every local database. On Cosmos DB with both encodings and on DynamoDB with both forms |
 | Builds | The same table with each adapter alone and with all of them. Checks Property 4. | The Docker workflow, which runs `scripts/test-local.sh` once per adapter and once for all. The jobs per feature in `ci.yml` only run Clippy. |
 | Refusals | The scripted servers of `tests/failures/` count requests. A refused value leads to none. Checks Property 3. | `tests/failures/`, which has such a test for every adapter |
 | Oracle key length | Keys of 64 and 65 bytes with the default limits, with a higher limit and without one. Reading and deleting a longer key. | `tests/contract.rs`, and `tests/mapping.rs` in memory |
@@ -565,4 +577,4 @@ Beside the table, one test encodes and decodes 40,000 floats from a fixed seed, 
 | Remove `arbitrary_precision` | It is the Oracle SDK's choice. A separate process or a fork of the SDK would be needed. |
 | A type name in every record | It changes the stored format and refuses records of older versions. |
 | Refuse a snapshot from another `Database` of the same adapter | A prototype did it with a number in every snapshot. An application that builds its `Database` twice would then see its own snapshots refused, and `Conflict` already protects the data. |
-| `serde_dynamo` for typed attributes | It is the likely choice for the encoding. It has had no release for 15 months and does not check numbers, nesting or size, so the check stays in front of it. Decide when the work starts. |
+| `serde_dynamo` for typed attributes | It has had no release for 15 months and does not check numbers, nesting or size. The conversion takes about 30 lines without it. |

@@ -110,7 +110,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 | Backend | Physical representation | Version guard | Read behavior |
 |---|---|---|---|
 | Memory | Key pair, JSON string | Fresh UUID under one mutex | Process-local |
-| DynamoDB | String `pk` and `id`, JSON string `payload`, optional index attributes | Absence check on create, UUID `rev` equality on replace and delete | Strong point read, eventual GSI |
+| DynamoDB | String `pk` and `id`, `payload` as a JSON string or as a map of typed attributes, optional index attributes | Absence check on create, UUID `rev` equality on replace and delete | Strong point read, eventual GSI |
 | Azure Cosmos DB for NoSQL | `/pk` partition path, string `id`, nested `payload`. The ids `.` and `..` are stored as `~.` and `~..`. A record that an earlier version stored under the plain id reads as absent | Create item, then ETag with If-Match | Client and account policy |
 | Firestore in Native mode | One document per record, named by a hash prefix and both key parts, with JSON string `payload` and UUID `rev` | Precondition `exists = false` on create, then `update_time` equality. The new `rev` makes every write change `update_time` | Strong |
 | Bigtable | Row key `partition#id`, cells `payload` (JSON) and `rev` (UUID) in one column family | `CheckAndMutateRow`: no cell in the family on create, then equality with the newest `rev` | Strong when all traffic uses one cluster |
@@ -119,7 +119,7 @@ The example uses assertions for an isolated fixture. Application code must decid
 
 A candidate TencentDB deployment uses the MongoDB adapter. Check its server version, topology, TLS, shard key, unique constraints and write concern against the real endpoint. Matching a local MongoDB test is insufficient evidence for TencentDB. The driver can resend a write. After a lost response it does so only when the server advertises retryable writes. Set `retryWrites=false` unless the server is known to recognize the repeat. Otherwise a committed write can be reported as `Conflict`.
 
-**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. A value that cannot be encoded, or that the database could not give back unchanged, returns `Unstorable` on every backend, and nothing is sent. The value has to change first. KL-14 has the rules and one exception, a set or map that is stored as text. A stored payload that cannot be decoded returns `Json` where it is JSON text, and `Storage` on Cosmos DB and MongoDB. The underlying error of both can quote a stored value. `InvalidTable` and `ForeignSnapshot` come only from KL-15. They point to a mistake in the code or the configuration, and nothing is sent. Other provider failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed, that an unsaved snapshot was passed to `replace` or `delete`, or that a method of KL-13 lost eight rounds. `NotFound` comes only from `first_or_fail`. A stored write whose response has no version returns `Storage`. `Error` is `non_exhaustive`. The DynamoDB and Cosmos SDKs can resend a mutation after an attempt without a definite answer. When a later attempt is then rejected, both adapters return `Storage`, because the earlier attempt may have committed. The Cosmos driver 1.0.0 hides the earlier attempt if a partition split, merge or migration interrupts its retries. A `Conflict` can then still be the caller's own write. The Oracle, Firestore and Bigtable clients send a mutation once. After `ABORTED`, the Firestore adapter can send it again, see [ADR-0004](Keyloom-ADR-0004.md). The MongoDB adapter cannot see a resend and relies on the server recognizing the repeat.
+**KL-06 · Failures.** A valid changed key returns `KeyMismatch` before mutation. Invalid components return `InvalidKey`. Missing required metadata can return `Corrupt`. A value that cannot be encoded, or that the database could not give back unchanged, returns `Unstorable` on every backend, and nothing is sent. The value has to change first. KL-14 has the rules and one exception, a set or map that is stored as text. A stored payload that cannot be decoded returns `Json` where it is JSON text or typed attributes, and `Storage` on Cosmos DB and MongoDB. The underlying error of both can quote a stored value. `InvalidTable` and `ForeignSnapshot` come only from KL-15. They point to a mistake in the code or the configuration, and nothing is sent. Other provider failures can surface as `Storage` with an underlying error. A conflict only establishes that a condition or uniqueness constraint failed, that an unsaved snapshot was passed to `replace` or `delete`, or that a method of KL-13 lost eight rounds. `NotFound` comes only from `first_or_fail`. A stored write whose response has no version returns `Storage`. `Error` is `non_exhaustive`. The DynamoDB and Cosmos SDKs can resend a mutation after an attempt without a definite answer. When a later attempt is then rejected, both adapters return `Storage`, because the earlier attempt may have committed. The Cosmos driver 1.0.0 hides the earlier attempt if a partition split, merge or migration interrupts its retries. A `Conflict` can then still be the caller's own write. The Oracle, Firestore and Bigtable clients send a mutation once. After `ABORTED`, the Firestore adapter can send it again, see [ADR-0004](Keyloom-ADR-0004.md). The MongoDB adapter cannot see a resend and relies on the server recognizing the repeat.
 
 If the caller drops a call, for example through a timeout around it, the outcome is unknown too.
 
@@ -147,9 +147,24 @@ Do not retry a business mutation blindly after a timeout. Read back using a stab
 | Largest record | DynamoDB: 409,600 bytes for the item, [counted with its attribute names](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CapacityUnitCalculations.html). Bigtable: 104,857,600 bytes for the payload, the [limit of one cell](https://docs.cloud.google.com/bigtable/quotas#limits-data-size). Firestore and Oracle NoSQL: the service decides. Memory: no limit | 2,097,152 bytes for the row, [counted as JSON text](https://learn.microsoft.com/en-us/azure/cosmos-db/concepts-limits) | 16,777,216 bytes for the document |
 | Longest key, both parts together | Oracle NoSQL: 64 bytes, the [limit of the cloud service](https://docs.oracle.com/en/cloud/paas/nosql-cloud/dtddt/oracle-nosql-database-cloud-service-limits.html). `OracleNosql::with_limits` changes it. The others: KL-02 | KL-02 | KL-02 |
 
-`Limits::PORTABLE` combines the strictest rules, with 408,576 bytes for the payload and 64 bytes for the key. `Limits::PORTABLE.check(&entity)` runs all steps without a database. The in-memory backend applies only the rules for JSON text.
+`Limits::PORTABLE` combines the strictest rules, with 408,576 bytes for the payload and 64 bytes for the key. It does not cover typed attributes on DynamoDB. `Limits::PORTABLE.check(&entity)` runs all steps without a database. The in-memory backend applies only the rules for JSON text.
 
-These values are accepted and read back changed.
+**Typed attributes on DynamoDB.** An entity that declares `aws::DynamoDbTyped` is stored as a map in `payload`, with one attribute for each field: `S`, `N`, `BOOL`, `NULL`, `L` and `M`. Sets and bytes are stored as lists. `Dynamo::with_typed_attributes` does the same for an adapter built by hand. These rules differ from those for JSON text.
+
+| Rule | With typed attributes |
+|---|---|
+| Entity | It has to be a struct, a map or anything else that JSON writes as an object |
+| Integers | From −2<sup>63</sup> to 2<sup>64</sup> − 1 |
+| Floats | 0, or [from 1e-130 to below 1e126](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html#HowItWorks.DataTypes.Number) in both directions |
+| Numbers inside a `serde_json::Value` | The rules for integers and floats. A number that is no integer has no more digits than an `f64` holds |
+| Names of fields and map keys | 1 to 65,535 bytes |
+| `serde_json::value::RawValue` | Refused |
+| Levels of objects and lists, with the entity as level 1 | 31 |
+| Size of a value | A string its bytes. A number one byte, one for each pair of digits around the decimal point, and one for a minus. `true`, `false` and null one byte. A list or map three bytes, and one more for each entry. An entry of a map also counts the bytes of its name |
+
+The adapter reads both forms, whichever it writes, and a `replace` converts the record if the value fits the new form. Otherwise it returns `Unstorable`, and the record can still be read and deleted. This can happen in both directions, because the JSON text of a typed record can be larger than 400 KiB. The entries of a map are read in the order of their names, because DynamoDB does not keep another one. First update every program that uses the table to a version that reads both forms, because an older one returns `Corrupt`. A map that has a set or bytes from another program returns `Corrupt` too. A number from another program that is neither an integer of 64 bits nor exact in an `f64` is rounded when it is read, and an integer type cannot read it.
+
+These values are accepted and read back changed. What the table says about Cosmos DB also applies to typed attributes on DynamoDB.
 
 | Value | Reads back as | Where |
 |---|---|---|
@@ -157,7 +172,7 @@ These values are accepted and read back changed.
 | A flattened `Option` that is `None`, if all fields inside are optional | `Some` with every field `None` | Everywhere |
 | A variant of an untagged enum behind one that only has more optional fields | The earlier variant, with these fields `None` | Everywhere |
 | `-0.0` | `0.0` | Cosmos DB |
-| A whole float such as `1.0` inside a `serde_json::Value`, a `bson::Bson` or an untagged enum with an integer variant | `1` | Cosmos DB |
+| A whole float such as `1.0` inside a `serde_json::Value`, a `bson::Bson` or an untagged enum with an integer variant | `1`. For an `f32` in the text form of Cosmos DB and in typed attributes on DynamoDB, the digits that it writes count, so 1700000128 comes back as 1700000100. | Cosmos DB |
 | `Bson::Int64` that fits 32 bits | `Bson::Int32` | Cosmos DB and JSON text |
 
 The [design](../.kiro/specs/entity-mapping/design.md#accepted-changes) lists the remaining cases. They concern a number in an untagged enum, a field named `_attachments` on Cosmos DB, map types that keep an order, integers that an older version stored on Cosmos DB, and builds that enable `serde_json/arbitrary_precision`. The Oracle SDK enables that feature for the whole program.
@@ -173,7 +188,7 @@ The [design](../.kiro/specs/entity-mapping/design.md#accepted-changes) lists the
 - `Limits::check` does not know the index attributes of DynamoDB. It also misses some rules of the SDKs. In its default form, the Cosmos DB SDK cannot encode a map whose keys have an `Option` type. The MongoDB driver cannot decode a type that asks for a borrowed `&str`, or a struct that has the name and the field of a `bson` type but other content. The adapters return `Unstorable` for these.
 - The limits come from vendor documentation and local databases. Microsoft writes 2 MB for a Cosmos DB record. Keyloom reads it as 2 MiB, so the service can refuse a record just below the limit. The Cosmos DB emulator counts the form that the SDK sends, which can be larger than the JSON text. The write then returns `Storage`. No managed service has been tested.
 
-[ADR-0005](Keyloom-ADR-0005.md) explains the decisions.
+[ADR-0005](Keyloom-ADR-0005.md) explains the decisions, and [ADR-0007](Keyloom-ADR-0007.md) those about typed attributes.
 
 **KL-15 · Mapping.** An entity can implement `Mapped`. It then declares one logical table and one service, which is a type such as `aws::DynamoDb`. The declaration needs no Cargo feature and has no place for credentials, clients or endpoints. An entity without it works with `Repository::new` as before.
 
@@ -193,6 +208,7 @@ A service without its Cargo feature, or a client of another service, does not co
 | Service | `ID` | Connection | Table name |
 |---|---|---|---|
 | `aws::DynamoDb` | `aws/dynamodb` | `Client` | 3 to 255 of letters, digits, `_`, `-`, `.` |
+| `aws::DynamoDbTyped` | `aws/dynamodb-typed` | `Client` | The same |
 | `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` or control characters, not `.` or `..`, no space at the end |
 | `gcp::FirestoreNative` | `gcp/firestore` | `FirestoreDatabase` | 1 to 1500 bytes without `/`, and not `.`, `..` or `__x__` |
 | `gcp::CloudBigtable` | `gcp/bigtable` | `BigtableInstance` | 1 to 50 of letters, digits, `_`, `-`, `.`, not starting with `-` or `.` |
@@ -258,7 +274,7 @@ For a layout or shard-count migration, follow the parallel index and rollback pr
 | KL-03–05 | Shared test in `tests/support/mod.rs` against each selected adapter. Exactly one writer wins each race. Stale snapshots fail after deletion and recreation. |
 | KL-06 | `tests/failures/` scripts denied access, invalid payloads, unreachable endpoints and lost responses for every adapter without a database. Run it with `--all-features`, because the Cosmos and Bigtable cases need their emulator features. Its ignored tests repeat the lost responses against the local DynamoDB, Cosmos, Oracle and MongoDB engines, and delete a Cosmos container. The contract tests repeat them against the Firestore and Bigtable emulators. `scripts/test-local.sh` runs all of these. Denied access and ambiguous timeouts on a managed service remain deployment checks. |
 | KL-13 | `tests/eloquent.rs` runs every sequence of five events, such as another client's write or a lost answer, on the in-memory store. The shared test calls all five methods on each selected adapter. On local databases, eight clients at once must all succeed. |
-| KL-14 | `tests/values/` has a table of difficult values with the expected result for each backend. It runs in memory by default and on each local database through `scripts/test-local.sh`. The table runs with both encodings of the Cosmos DB SDK. The failure tests check that a value that cannot be encoded causes no request. |
+| KL-14 | `tests/values/` has a table of difficult values with the expected result for each backend. It runs in memory by default and on each local database through `scripts/test-local.sh`. The table runs with both encodings of the Cosmos DB SDK and with both forms on DynamoDB. `aws::typed_contract` reads each form through the other marker and fills an item to the last byte. The failure tests check that a value that cannot be encoded causes no request. |
 | KL-15 | `tests/mapping.rs` checks names, limits, foreign snapshots, a choice at run time and a service defined in the test, all in memory. The contract test of each database runs the shared contract through its `Database`, typed and as a `DynRepository`, and `aws::mapped_contract` checks that a record stays in its index. The documentation tests of `src/mapping.rs` hold what must not compile, each with a twin that does. `bigtable_request_has_the_settings_of_the_database` in `tests/failures/gcp.rs` checks the app profile. CI checks that a build without features has no cloud SDK, and that the compiler names a missing feature. |
 | KL-07–08 | `tournament_golden_keys` and `aws::cannot_overwrite_metadata` |
 | KL-09 | `every_write_belongs_to_exactly_one_read_partition` for N equal to 1, 3, 8 and 64 |

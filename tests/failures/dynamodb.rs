@@ -372,13 +372,18 @@ async fn typed_attributes_are_read() -> Result<()> {
 async fn value_that_cannot_be_encoded_is_not_sent() -> Result<()> {
     let table = Table::new(None, None);
     let client = Client::from_conf(quick(serve(&table)).build());
-    let (db, value) = (Dynamo::new(client, "matches"), Unencodable::new());
-    for expected in [None, Some(&"r1".to_owned())] {
-        let result = db.write(&value.key()?, &value, expected).await;
-        assert!(
-            matches!(result, Err(Error::Unstorable { .. })),
-            "{result:?}"
-        );
+    let value = Unencodable::new();
+    for db in [
+        Dynamo::new(client.clone(), "matches"),
+        Dynamo::new(client, "matches").with_typed_attributes(),
+    ] {
+        for expected in [None, Some(&"r1".to_owned())] {
+            let result = db.write(&value.key()?, &value, expected).await;
+            assert!(
+                matches!(result, Err(Error::Unstorable { .. })),
+                "{result:?}"
+            );
+        }
     }
     assert_eq!(table.lock().unwrap().requests, 0);
     Ok(())

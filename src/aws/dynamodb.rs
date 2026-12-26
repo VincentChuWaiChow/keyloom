@@ -1,7 +1,7 @@
 //! DynamoDB adapter. Project only the attributes required by concrete access paths.
 use crate::{
     Backend, Connect, Entity, Error, Key, Limits, Mapped, Result, Service,
-    aws::DynamoDb,
+    aws::{DynamoDb, DynamoDbTyped},
     marshal::{JsonText, Marshaler, from_typed},
     nonce,
 };
@@ -31,12 +31,14 @@ use std::{
 pub use crate::mapping::Attributes;
 type Item = HashMap<String, Av>;
 const LIMITS: Limits = DynamoDb::LIMITS;
+const TYPED: Limits = DynamoDbTyped::LIMITS;
 type Projection<T> = Box<dyn Fn(&T) -> Result<Attributes> + Send + Sync>;
 
 pub struct Dynamo<T> {
     client: Client,
     table: String,
     project: Projection<T>,
+    typed: bool,
 }
 fn key(k: &Key) -> Item {
     HashMap::from([
@@ -55,6 +57,19 @@ fn text<'a>(data: &'a Item, name: &str) -> Result<&'a str> {
 fn size(item: &Item) -> usize {
     let value = |a: &Av| a.as_s().map_or(0, String::len);
     item.iter().map(|(name, a)| name.len() + value(a)).sum()
+}
+fn to_attribute(v: Value) -> Av {
+    match v {
+        Value::Null => Av::Null(true),
+        Value::Bool(b) => Av::Bool(b),
+        Value::Number(n) => Av::N(n.to_string()),
+        Value::String(s) => Av::S(s),
+        Value::Array(a) => Av::L(a.into_iter().map(to_attribute).collect()),
+        Value::Object(o) => {
+            let entries = o.into_iter().map(|(name, v)| (name, to_attribute(v)));
+            Av::M(entries.collect())
+        }
+    }
 }
 /// Keyloom writes no sets and no bytes. A `replace` would turn them into lists, so they are not read.
 fn from_attribute(a: Av) -> Result<Value> {
@@ -129,6 +144,14 @@ impl<T> Dynamo<T> {
             client,
             table: table.into(),
             project: Box::new(|_| Ok(Vec::new())),
+            typed: false,
+        }
+    }
+    /// Writes the payload as typed attributes, see [`DynamoDbTyped`]. Reads accept both forms anyway.
+    pub fn with_typed_attributes(self) -> Self {
+        Self {
+            typed: true,
+            ..self
         }
     }
     pub fn with_projection(
@@ -172,7 +195,15 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
     async fn write(&self, k: &Key, t: &T, expected: Option<&String>) -> Result<String> {
         let rev = nonce();
         let mut item = key(k);
-        item.insert("payload".into(), Av::S(JsonText(LIMITS).marshal(t)?));
+        // `size` counts strings only.
+        let (payload, map_bytes) = if self.typed {
+            let (text, typed, bytes) = TYPED.typed(t)?;
+            TYPED.prove(t, &text, || from_typed(typed.clone()))?;
+            (to_attribute(typed), bytes)
+        } else {
+            (Av::S(JsonText(LIMITS).marshal(t)?), 0)
+        };
+        item.insert("payload".into(), payload);
         item.insert("rev".into(), Av::S(rev.clone()));
         for (name, value) in (self.project)(t)? {
             if name.is_empty()
@@ -182,7 +213,7 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
                 return Err(Error::InvalidKey);
             }
         }
-        LIMITS.fits(size(&item))?;
+        LIMITS.fits(size(&item) + map_bytes)?;
         let put = self
             .client
             .put_item()
@@ -230,5 +261,13 @@ impl Connect for DynamoDb {
     type Adapter<T: Mapped> = Dynamo<T>;
     async fn open<T: Mapped>(client: &Client, table: &str) -> Result<Dynamo<T>> {
         Ok(Dynamo::new(client.clone(), table).with_projection(T::index_attributes))
+    }
+}
+impl Connect for DynamoDbTyped {
+    type Connection = Client;
+    type Adapter<T: Mapped> = Dynamo<T>;
+    async fn open<T: Mapped>(client: &Client, table: &str) -> Result<Dynamo<T>> {
+        let adapter = DynamoDb::open(client, table).await?;
+        Ok(adapter.with_typed_attributes())
     }
 }
