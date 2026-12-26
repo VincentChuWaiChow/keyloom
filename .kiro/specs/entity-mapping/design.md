@@ -17,6 +17,8 @@ The code below was compiled and run in a scratch copy of `main` at 2a122f5 with 
 - Eleven wrong programs, such as an entity opened on another service, did not compile.
 - A service that was defined outside Keyloom, with limits and an adapter of its own, worked through the same methods.
 
+Then [PR 6](https://github.com/VincentChuWaiChow/keyloom/pull/6) and [PR 8](https://github.com/VincentChuWaiChow/keyloom/pull/8) were merged, and the scratch copy took over `main` at 29829a7. With the change of task 3.3, all tests passed again on the six local databases. They include eight clients that use the combined methods at once, through a `Database` and through a `DynRepository`. The tables of values and the random records were not repeated, because the marshalling code did not change.
+
 No managed cloud service was used. The scratch copy is not part of this pull request.
 
 ### The request and where it lands
@@ -72,13 +74,13 @@ flowchart TD
 
 ### Order of work
 
-[PR 6](https://github.com/VincentChuWaiChow/keyloom/pull/6) has to be in `main` first. It adds the scripted servers in `tests/failures/`, which this design uses. Then come three pull requests, each useful alone:
+`main` has all that this design needs: the scripted servers in `tests/failures/`, and a `Backend::write` that returns the version token. There are three pull requests, each useful alone:
 
 1. **Marshalling.** It stops new records from getting stuck or changing silently, and it needs nothing from the mapping.
 2. **Mapping.** It needs the limits from the first one.
 3. **Typed attributes on DynamoDB**, if Vince chooses them.
 
-The code for [Eloquent-style methods](../eloquent-style-methods/design.md) changes `Backend::write` in the same places as the first two. Whichever is merged second takes the changes of the other. The scratch copy returns the version token from `write`, as that spec asks. If this work is merged first, `write` keeps returning `Result<()>`, and Eloquent-style methods add the token.
+The follow-up of PR 6 changes some of the same functions. Whichever is merged second takes the changes of the other.
 
 ## Components and Interfaces
 
@@ -186,7 +188,7 @@ pub type DynRepository<T> = Repository<T, DynBackend<T>>;
 
 #[non_exhaustive]
 pub enum Error {
-    // The existing variants stay, and Eloquent-style methods add NotFound.
+    // The existing variants stay.
     #[error("{service} does not accept the table name {name:?}: {rule}")]
     InvalidTable { name: String, service: &'static str, rule: &'static str },
     #[error("cannot store {path}: {reason}")]
@@ -222,8 +224,7 @@ Their fields are private, so a later setting is a new method and breaks nobody. 
 ### Source-level breaks
 
 1. `OracleNosql` gets a constructor and private fields. Code that builds the struct by hand has to call `OracleNosql::new`. Code that reads `handle` or `table` from it has to keep its own copy.
-2. A `match` on `Error` needs a wildcard arm, if Eloquent-style methods have not required it already.
-3. This one still compiles: code that looks for `Json` or `Storage` after a write of a value that cannot be encoded gets `Unstorable` instead.
+2. This one still compiles: code that looks for `Json` or `Storage` after a write of a value that cannot be encoded gets `Unstorable` instead.
 
 ### Use
 
@@ -497,7 +498,7 @@ The code pull requests make these edits, so that the contract and the code chang
 | `docs/Local-Development.md` | The commands for the new test files. The sentence that tells the reader to disable binary encoding for the Cosmos DB emulator, because the table of values runs with both forms. |
 | `VERIFICATION.md` | What ran, and nothing that did not. |
 
-KL-13 belongs to Eloquent-style methods. If the numbers are taken when this code is merged, use the next free ones.
+KL-13 and ADR-0004 belong to Eloquent-style methods. If KL-14 or KL-15 is taken when this code is merged, use the next free number.
 
 ## Testing Strategy
 
@@ -509,7 +510,7 @@ KL-13 belongs to Eloquent-style methods. If the numbers are taken when this code
 | Oracle key length | Keys of 64 and 65 bytes with the default limits, with a higher limit and without one. Reading and deleting a longer key. | `tests/contract.rs`, and `tests/mapping.rs` in memory |
 | Old and new records | Records written by the previous version are read by the new one, and the reverse. Random records of many shapes are read by both versions without a database, in both kinds of build. Checks Property 7. | Once, before the merge. The first part runs on every local database. |
 | Mapping | Names, prefixes, exact names, the rule of each service, the in-memory store with the rules of the declared service. A snapshot from another adapter. Checks Property 5. | `tests/mapping.rs`, new |
-| One entity everywhere | The shared contract through `Database` for one entity on all six databases and in memory, typed and through `DynRepository`. | `tests/mapping.rs` with all features |
+| One entity everywhere | The shared contract through `Database` for one entity on all six databases and in memory, typed and through `DynRepository`. It uses `local_contract`, which also runs eight clients at once. | `tests/mapping.rs` with all features |
 | Another database | A service, its limits and its adapter, defined in the test and not in `src/`, pass the shared contract. | `tests/mapping.rs` |
 | Missing container | Opening an entity on a Cosmos DB container that does not exist returns `Storage`. | `tests/mapping.rs` |
 | Index attributes | A record stays in the DynamoDB index after a `replace` through `Database`. | `tests/mapping.rs` |

@@ -4,14 +4,14 @@
 
 Two pull requests, and a third if typed attributes are chosen. Marshalling comes first, because it stops new records from getting stuck and because the mapping uses its limits.
 
-**Before task 1:** [PR 6](https://github.com/VincentChuWaiChow/keyloom/pull/6) must be in `main`. The code for [Eloquent-style methods](../eloquent-style-methods/tasks.md) in [PR 8](https://github.com/VincentChuWaiChow/keyloom/pull/8) and the follow-up of PR 6 change the same functions. Neither has to come first. Start each pull request from the current `main`, and bring in the other when it is merged. If this work comes first, `Backend::write` keeps returning `Result<()>`.
+**Before task 1:** Start each pull request from the current `main`. It has what these tasks need from [PR 6](https://github.com/VincentChuWaiChow/keyloom/pull/6) and [PR 8](https://github.com/VincentChuWaiChow/keyloom/pull/8). The follow-up of PR 6 changes some of the same functions. Neither has to come first. Bring in the other when it is merged.
 
 ## Tasks
 
 ### Pull request 1: marshalling
 
 - [ ] 1. Add the module `src/marshal.rs`
-  - [ ] 1.1 Add `Error::Unstorable`, and mark `Error` as `non_exhaustive` if Eloquent-style methods have not done it yet
+  - [ ] 1.1 Add `Error::Unstorable`
     - _Requirements: 6.7_
   - [ ] 1.2 Add `Limits` with the constants for JSON text, DynamoDB, Bigtable, Cosmos DB, MongoDB, Oracle NoSQL and `PORTABLE`, the public methods to build limits for a service outside Keyloom, and the walk through a value that keeps the path. Look for repeated names in structs too, because a tagged enum can repeat its tag
     - _Requirements: 6.2, 6.3, 6.4, 6.5, 6.7, 6.9, 12.1_
@@ -86,7 +86,7 @@ Two pull requests, and a third if typed attributes are chosen. Marshalling comes
     - Pass a snapshot from one adapter to a `DynRepository` on another
     - **Property 5**
     - _Requirements: 3.4, 4.1, 4.3, 4.4, 5.1, 5.2, 9.4_
-  - [ ] 9.2 Run the shared contract for one entity through `Database` on every local database and in memory, typed and through `DynRepository`. Add it to `scripts/test-local.sh` and to the Docker workflow
+  - [ ] 9.2 Run `local_contract` for one entity through `Database` on every local database and in memory, typed and through `DynRepository`. Add it to `scripts/test-local.sh` and to the Docker workflow
     - Open an entity on a Cosmos DB container that does not exist, and an entity that declares a named connection
     - _Requirements: 2.1, 2.5, 3.1, 3.2, 3.3, 3.5_
   - [ ] 9.3 Show that a record stays in its DynamoDB index after a `replace`
