@@ -114,7 +114,7 @@ pub trait Connect: Service {
     type Adapter<T: Mapped>: Backend<T>;
     /// Refuses a physical table name. The default uses `check_table`. In memory, the rule is
     /// that of the service that `T` declares.
-    fn accept_table<T: Mapped>(name: &str) -> Result<()> { /* default */ }
+    fn accept_table<T: Mapped>(connection: &Self::Connection, name: &str) -> Result<()> { /* default */ }
     fn open<T: Mapped>(connection: &Self::Connection, table: &str)
         -> impl Future<Output = Result<Self::Adapter<T>>> + Send;
 }
@@ -243,7 +243,7 @@ let matches: Repository<Match> = aws.repository().await?;   // table staging_tou
 // The same entity on another database.
 let copy = mongo.repository_here::<Match>().await?;
 
-// A second AWS account. An entity that declares it does not open on the first one.
+// A second AWS account. Through `repository`, an entity that declares it does not open on the first one.
 pub enum Reporting {}
 impl NamedConnection for Reporting {
     const ID: &'static str = "aws/reporting";
@@ -269,14 +269,14 @@ Keyloom does not offer this as a registry. A registry needs either a closed list
 
 ### Services
 
-| Marker | `ID` | Connection | Table rule, from the provider's documentation |
+| Marker | `ID` | Connection | Table rule, from the provider's documentation, its server or its SDK |
 |---|---|---|---|
 | `aws::DynamoDb` | `aws/dynamodb` | `Client` | 3 to 255 of letters, digits, `_`, `-`, `.` |
-| `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` |
+| `azure::CosmosNoSql` | `azure/cosmos-nosql` | `DatabaseClient` | 1 to 255 characters without `/`, `\`, `?`, `#` or control characters, not `.` or `..`, no space at the end |
 | `gcp::FirestoreNative` | `gcp/firestore` | `FirestoreDatabase` | 1 to 1500 bytes without `/`, and not `.`, `..` or `__x__` |
 | `gcp::CloudBigtable` | `gcp/bigtable` | `BigtableInstance` | 1 to 50 of letters, digits, `_`, `-`, `.`, not starting with `-` or `.` |
 | `oracle::NosqlDatabase` | `oracle/nosql` | `OracleConnection` | A letter, then up to 255 letters, digits or `_` |
-| `MongoDb` | `mongodb` | `mongodb::Database` | No `$` or NUL, no `system.` part, 255 bytes together with the database name. MongoDB allows only 235 for a sharded collection, which is left to the server. |
+| `MongoDb` | `mongodb` | `mongodb::Database` | Not empty, no `$` or NUL, no `.` at the start, no `system.` part, 255 bytes together with the database name. MongoDB allows only 235 for a sharded collection, which is left to the server. |
 | `Memory` | `memory` | `MemoryTables` | The rule of the service that the entity declares. An entity that declares `Memory` itself needs a name that is not empty, and gets `Limits::TEXT`. |
 
 A name that starts with a letter, holds only letters, digits and `_`, and is 3 to 50 bytes long including the prefix works on all of them. Oracle ignores case and keeps a few reserved words, so do not use names that differ only in case.
@@ -538,11 +538,11 @@ KL-13 and ADR-0004 belong to Eloquent-style methods. If KL-14 or KL-15 is taken 
 | Oracle key length | Keys of 64 and 65 bytes with the default limits, with a higher limit and without one. Reading and deleting a longer key. | `tests/contract.rs`, and `tests/mapping.rs` in memory |
 | Old and new records | Records written by the previous version are read by the new one, and the reverse. Random records of many shapes are read by both versions without a database, in both kinds of build. Checks Property 7. | Once, before the merge. The first part runs on every local database. |
 | Mapping | Names, prefixes, exact names, the rule of each service, the in-memory store with the rules of the declared service. A snapshot from another adapter. Checks Property 5. | `tests/mapping.rs`, new |
-| One entity everywhere | The shared contract through `Database` for one entity on all six databases and in memory, typed and through `DynRepository`. It uses `local_contract`, which also runs eight clients at once. | `tests/mapping.rs` with all features |
+| One entity everywhere | The shared contract through `Database` for one entity on all six databases and in memory, typed and through `DynRepository`. It uses `local_contract`, which also runs eight clients at once. | `tests/contract.rs`, in the contract test of each database, and `tests/mapping.rs` in memory |
 | Another database | A service, its limits and its adapter, defined in the test and not in `src/`, pass the shared contract. | `tests/mapping.rs` |
-| Missing container | Opening an entity on a Cosmos DB container that does not exist returns `Storage`. | `tests/mapping.rs` |
-| Index attributes | A record stays in the DynamoDB index after a `replace` through `Database`. | `tests/mapping.rs` |
-| Rules at compile time | `compile_fail` documentation tests: another service, another client, a pair that does not exist, a missing table. | `src/mapping.rs` |
+| Missing container | Opening an entity on a Cosmos DB container that does not exist returns `Storage`. | `tests/contract.rs` |
+| Index attributes | A record stays in the DynamoDB index after a `replace` through `Database`. | `tests/contract.rs` |
+| Rules at compile time | `compile_fail` documentation tests: another service, another client, a pair that does not exist, a missing table, a named connection, a missing feature. Each has a twin that compiles. | `src/mapping.rs` |
 
 A missing feature cannot be shown with `compile_fail` in the build with all features. The default build shows it.
 

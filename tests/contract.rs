@@ -1,7 +1,7 @@
 #[path = "../examples/tournament/model.rs"]
 mod model;
 use keyloom::{
-    Backend, Error, Key, Memory, Repository, Result,
+    Backend, Connect, Database, Entity, Error, Key, Memory, Repository, Result, TableNames,
     keys::{Shards, composite},
 };
 use model::{Index, Layout, Match, sample};
@@ -122,6 +122,54 @@ fn skew_and_single_item_control() -> Result<()> {
     Ok(())
 }
 
+/// The shared contract for an entity that declares DynamoDB, on another service: once with the
+/// adapter's own type, once behind the type that is the same for every service.
+#[allow(dead_code)] // Unused when no adapter is enabled.
+async fn mapped<S: Connect>(connection: S::Connection, table: &str) -> Result<()> {
+    let names = TableNames::as_declared().exact::<Match>(table);
+    let db = Database::<S>::new(connection, names);
+    assert_eq!(db.table_name::<Match>()?, table);
+    local_contract(&db.repository_here::<Match>().await?).await?;
+    let repo = db.repository_dyn::<Match>().await?;
+    local_contract(&repo).await?;
+
+    // A snapshot from another adapter changes nothing, in either direction.
+    let memory = Database::<Memory>::new(Default::default(), TableNames::as_declared());
+    let memory = memory.repository_dyn().await?;
+    let mut game = sample();
+    game.match_id = format!("ep-{}", uuid::Uuid::new_v4().simple());
+    for (from, to) in [(&repo, &memory), (&memory, &repo)] {
+        from.create(&game).await?;
+        to.create(&game).await?;
+        let mut foreign = from.get(&game.key()?).await?.unwrap();
+        foreign.value.score = 99;
+        for outcome in [
+            to.replace(&foreign).await,
+            to.save(&mut foreign).await,
+            to.delete(&foreign).await,
+        ] {
+            assert!(
+                matches!(outcome, Err(Error::ForeignSnapshot)),
+                "{outcome:?}"
+            );
+        }
+        for repo in [from, to] {
+            let row = repo.get(&game.key()?).await?.unwrap();
+            assert_eq!(row.value, game);
+            repo.delete(&row).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Another provider that speaks the MongoDB protocol.
+#[cfg(feature = "mongo")]
+enum TencentDb {}
+#[cfg(feature = "mongo")]
+impl keyloom::NamedConnection for TencentDb {
+    const ID: &'static str = "tencent/mongodb";
+    type Service = keyloom::MongoDb;
+}
 #[cfg(feature = "mongo")]
 #[tokio::test]
 #[ignore = "requires local MongoDB at 127.0.0.1:27018"]
@@ -131,12 +179,56 @@ async fn mongo_contract() -> Result<()> {
     )
     .await
     .map_err(Error::storage)?;
-    let collection = client
-        .database("keyloom_test")
-        .collection(&format!("test_{}", uuid::Uuid::new_v4().simple()));
+    let name = format!("test_{}", uuid::Uuid::new_v4().simple());
+    let db = client.database("keyloom_test");
+    let collection = db.collection(&name);
     let repo = Repository::new(keyloom::mongo::Mongo(collection.clone()));
-    let outcome = local_contract(&repo).await;
+    let outcome = async {
+        local_contract(&repo).await?;
+        mapped::<keyloom::MongoDb>(db.clone(), &name).await?;
+        // MongoDB creates a missing collection, so check that the writes reach the named one.
+        let names = TableNames::as_declared().exact::<Match>(&name);
+        let named = Database::<keyloom::MongoDb>::new(db.clone(), names);
+        let named = named.repository_here::<Match>().await?;
+        named.create(&sample()).await?;
+        repo.delete(&repo.get(&sample().key()?).await?.unwrap())
+            .await?;
+        mapped::<TencentDb>(db.clone(), &name).await
+    }
+    .await;
     collection.drop().await.map_err(Error::storage)?;
+    // MongoDB counts the name of the database too.
+    let long = "x".repeat(255 - "keyloom_test.".len());
+    let opened = async |name: &str| {
+        let names = TableNames::as_declared().exact::<Match>(name);
+        let db = Database::<TencentDb>::new(db.clone(), names);
+        let checked = db.table_name::<Match>().map_err(|e| e.to_string());
+        let opened = db.repository_here::<Match>().await;
+        let opened = opened.map_err(|e| e.to_string());
+        assert_eq!(checked.as_ref().err(), opened.as_ref().err());
+        checked
+    };
+    assert_eq!(opened(&long).await.as_ref(), Ok(&long));
+    for name in [format!("{long}x"), "ü".repeat(126)] {
+        let message = format!(
+            "tencent/mongodb does not accept the table name {name:?}: \
+             at most 255 bytes together with the database name"
+        );
+        assert_eq!(opened(&name).await, Err(message));
+    }
+    assert!(
+        opened(".a")
+            .await
+            .unwrap_err()
+            .contains("no . at the start")
+    );
+    // In bytes, 20 for the database and 1 for the dot.
+    let other = client.database(&"ü".repeat(10));
+    for (bytes, fits) in [(234, true), (235, false)] {
+        let names = TableNames::as_declared().exact::<Match>("x".repeat(bytes));
+        let other = Database::<TencentDb>::new(other.clone(), names);
+        assert_eq!(other.table_name::<Match>().is_ok(), fits, "{bytes}");
+    }
     outcome
 }
 
@@ -151,8 +243,10 @@ mod aws {
             Projection, ProjectionType, ScalarAttributeType,
         },
     };
-    use keyloom::Entity;
-    use keyloom::aws::dynamodb::{Dynamo, base_key};
+    use keyloom::aws::{
+        DynamoDb,
+        dynamodb::{Dynamo, base_key},
+    };
     use std::collections::BTreeSet;
     fn local_client() -> Client {
         let config = Config::builder()
@@ -173,13 +267,8 @@ mod aws {
             .build()
             .unwrap()
     }
-    async fn exercise(layout: Layout, n: u8) -> Result<()> {
-        let client = local_client();
+    async fn create_table(client: &Client, layout: Layout, n: u8) -> Result<String> {
         let table = format!("test_{}", uuid::Uuid::new_v4().simple());
-        let index = Index {
-            layout,
-            shards: Shards::new(n)?,
-        };
         let (partition, sort) = match layout {
             Layout::Synthetic => (vec!["gsi1pk"], vec!["gsi1sk"]),
             Layout::Native => {
@@ -223,6 +312,15 @@ mod aws {
             );
         }
         create.send().await.map_err(Error::storage)?;
+        Ok(table)
+    }
+    async fn exercise(layout: Layout, n: u8) -> Result<()> {
+        let client = local_client();
+        let table = create_table(&client, layout, n).await?;
+        let index = Index {
+            layout,
+            shards: Shards::new(n)?,
+        };
         let db = Dynamo::new(client.clone(), &table).with_projection(move |m| index.project(m));
         let repo = Repository::new(db);
         local_contract(&repo).await?;
@@ -256,6 +354,55 @@ mod aws {
             .send()
             .await
             .map_err(Error::storage)?;
+        Ok(())
+    }
+    async fn in_bracket(db: &Dynamo<Match>, bracket: &str) -> Result<i32> {
+        let mut group = sample().group;
+        group.bracket = bracket.into();
+        let index = Index {
+            layout: Layout::Synthetic,
+            shards: Shards::new(1)?,
+        };
+        let query = index.requests(db, &group)?.remove(0);
+        Ok(query.send().await.map_err(Error::storage)?.count())
+    }
+    #[tokio::test]
+    #[ignore = "requires DynamoDB Local at 127.0.0.1:18000"]
+    async fn mapped_contract() -> Result<()> {
+        let client = local_client();
+        let table = create_table(&client, Layout::Synthetic, 1).await?;
+        mapped::<DynamoDb>(client.clone(), &table).await?;
+
+        // Every way through a `Database` keeps the record in its index.
+        let names = TableNames::as_declared().exact::<Match>(&table);
+        let db = Database::<DynamoDb>::new(client.clone(), names);
+        let typed: Repository<Match> = db.repository().await?;
+        let dynamic = db.repository_dyn::<Match>().await?;
+        let adapter = dynamic.backend().downcast_ref::<Dynamo<Match>>().unwrap();
+        let k = sample().key()?;
+        typed.create(&sample()).await?;
+        assert_eq!(in_bracket(adapter, "UPPER").await?, 1);
+        let mut row = typed.get(&k).await?.unwrap();
+        row.value.group.bracket = "LOWER".into();
+        typed.replace(&row).await?;
+        assert_eq!(in_bracket(adapter, "UPPER").await?, 0);
+        assert_eq!(in_bracket(adapter, "LOWER").await?, 1);
+        dynamic.replace(&dynamic.get(&k).await?.unwrap()).await?;
+        assert_eq!(in_bracket(adapter, "LOWER").await?, 1);
+        // Attributes that cannot be computed stop the write.
+        let mut unnamed = sample();
+        unnamed.match_id = "unnamed".into();
+        unnamed.group.region = "no spaces".into();
+        let outcome = typed.create(&unnamed).await;
+        assert!(matches!(outcome, Err(Error::InvalidKey)), "{outcome:?}");
+        assert!(typed.get(&unnamed.key()?).await?.is_none());
+        // An adapter built by hand does not know the attributes.
+        let bare = Repository::<Match, _>::new(Dynamo::new(client.clone(), &table));
+        bare.replace(&bare.get(&k).await?.unwrap()).await?;
+        assert_eq!(in_bracket(adapter, "LOWER").await?, 0);
+
+        let deleted = client.delete_table().table_name(&table).send().await;
+        deleted.map_err(Error::storage)?;
         Ok(())
     }
     #[tokio::test]
@@ -313,10 +460,10 @@ async fn corrupted_identity_does_not_escape_repository() -> Result<()> {
     Ok(())
 }
 
-/// Runs `check` on a new table. It gets a function that builds an adapter with the default limits.
+/// Runs `check` on a new table.
 #[cfg(feature = "oracle-nosql")]
 async fn with_oracle_table(
-    check: impl AsyncFnOnce(&dyn Fn() -> keyloom::oracle::nosql::OracleNosql) -> Result<()>,
+    check: impl AsyncFnOnce(oracle_nosql_rust_sdk::Handle, &str) -> Result<()>,
 ) -> Result<()> {
     use oracle_nosql_rust_sdk::{HandleBuilder, HandleMode, TableRequest};
     // Floci emulates the cloud API, which the SDK reaches locally through Cloudsim mode.
@@ -348,8 +495,7 @@ async fn with_oracle_table(
         .wait_for_completion_ms(&handle, 30000, 300)
         .await
         .map_err(Error::storage)?;
-    let adapter = || keyloom::oracle::nosql::OracleNosql::new(handle.clone(), &table);
-    let result = check(&adapter).await;
+    let result = check(handle.clone(), &table).await;
     TableRequest::new(&table)
         .statement(&format!("DROP TABLE {table}"))
         .execute(&handle)
@@ -365,14 +511,23 @@ async fn with_oracle_table(
 #[tokio::test]
 #[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
 async fn oracle_local_contract() -> Result<()> {
-    with_oracle_table(async |adapter| local_contract(&Repository::new(adapter())).await).await
+    use keyloom::oracle::{
+        NosqlDatabase,
+        nosql::{OracleConnection, OracleNosql},
+    };
+    with_oracle_table(async |handle, table| {
+        let adapter = OracleNosql::new(handle.clone(), table);
+        local_contract(&Repository::new(adapter)).await?;
+        mapped::<NosqlDatabase>(OracleConnection::new(handle), table).await
+    })
+    .await
 }
 
 #[cfg(feature = "oracle-nosql")]
 #[tokio::test]
 #[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
 async fn oracle_key_limit() -> Result<()> {
-    use keyloom::{Entity, Limits};
+    use keyloom::{Limits, oracle::nosql::*};
     /// The id is `MATCH`, so the partition has the other bytes.
     fn with_key_of(bytes: usize) -> Match {
         let match_id = "x".repeat(bytes - "MATCH".len());
@@ -384,13 +539,24 @@ async fn oracle_key_limit() -> Result<()> {
     fn is_refused(result: Result<()>) -> bool {
         matches!(result, Err(Error::Unstorable { path, .. }) if path == "the key")
     }
-    with_oracle_table(async |adapter| {
+    with_oracle_table(async |handle, table| {
+        let adapter = || OracleNosql::new(handle.clone(), table);
         let default = Repository::new(adapter());
         let higher = Limits::TEXT.with_max_key_bytes(65);
         let higher = Repository::new(adapter().with_limits(higher));
-        let unlimited = Repository::new(adapter().with_limits(Limits::TEXT));
+        // Without a word about limits, a `Database` has those of the cloud service.
+        let names = TableNames::as_declared().exact::<Match>(table);
+        let connection = OracleConnection::new(handle.clone());
+        let cloud = Database::<keyloom::oracle::NosqlDatabase>::new(connection, names);
+        let cloud = cloud.repository_here::<Match>().await?;
+        // It passes the limits of its connection on.
+        let connection = OracleConnection::new(handle.clone()).with_limits(Limits::TEXT);
+        let names = TableNames::as_declared().exact::<Match>(table);
+        let unlimited = Database::<keyloom::oracle::NosqlDatabase>::new(connection, names);
+        let unlimited = unlimited.repository_here::<Match>().await?;
         for (repo, fits, too_long) in [
             (&default, 64, Some(65)),
+            (&cloud, 63, Some(65)),
             (&higher, 65, Some(66)),
             // The longest partition that a `Key` allows.
             (&unlimited, 133, None),
@@ -454,7 +620,15 @@ async fn cosmos_local_contract() -> Result<()> {
             .container_client("matches", None)
             .await
             .map_err(Error::storage)?;
-        local_contract(&Repository::new(keyloom::azure::cosmos::Cosmos(container))).await
+        local_contract(&Repository::new(keyloom::azure::cosmos::Cosmos(container))).await?;
+        let db = client.database_client(&name);
+        mapped::<keyloom::azure::CosmosNoSql>(db, "matches").await?;
+        // Only this SDK looks for the table when the entity is opened.
+        let names = TableNames::affixed("missing_", "");
+        let db = Database::<keyloom::azure::CosmosNoSql>::new(client.database_client(&name), names);
+        let missing = db.repository_dyn::<Match>().await;
+        assert!(matches!(missing, Err(Error::Storage(_))));
+        Ok(())
     }
     .await;
     db.delete(None).await.map_err(Error::storage)?;

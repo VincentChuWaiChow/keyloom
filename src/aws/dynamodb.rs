@@ -1,6 +1,7 @@
 //! DynamoDB adapter. Project only the attributes required by concrete access paths.
 use crate::{
-    Backend, Entity, Error, Key, Limits, Result,
+    Backend, Connect, Entity, Error, Key, Limits, Mapped, Result, Service,
+    aws::DynamoDb,
     marshal::{JsonText, Marshaler},
     nonce,
 };
@@ -26,9 +27,9 @@ use std::{
     },
 };
 
-pub type Attributes = Vec<(&'static str, String)>;
+pub use crate::mapping::Attributes;
 type Item = HashMap<String, Av>;
-const LIMITS: Limits = Limits::DYNAMODB;
+const LIMITS: Limits = DynamoDb::LIMITS;
 type Projection<T> = Box<dyn Fn(&T) -> Result<Attributes> + Send + Sync>;
 
 pub struct Dynamo<T> {
@@ -201,5 +202,13 @@ impl<T: Entity> Backend<T> for Dynamo<T> {
                 undecided.error(e, DeleteItemError::is_conditional_check_failed_exception)
             })?;
         Ok(())
+    }
+}
+
+impl Connect for DynamoDb {
+    type Connection = Client;
+    type Adapter<T: Mapped> = Dynamo<T>;
+    async fn open<T: Mapped>(client: &Client, table: &str) -> Result<Dynamo<T>> {
+        Ok(Dynamo::new(client.clone(), table).with_projection(T::index_attributes))
     }
 }

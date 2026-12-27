@@ -1,19 +1,20 @@
 //! Cosmos DB for NoSQL, with a single string partition key at /pk.
 use crate::{
-    Backend, Entity, Error, Key, Limits, Result,
+    Backend, Connect, Entity, Error, Key, Limits, Mapped, Result, Service,
+    azure::CosmosNoSql,
     marshal::{from_cosmos, from_parsed, whole},
 };
 use azure_core::http::{Etag, StatusCode};
 use azure_data_cosmos::{
     CosmosError,
-    clients::ContainerClient,
+    clients::{ContainerClient, DatabaseClient},
     models::ResponseHeaders,
     options::{ItemWriteOptions, Precondition},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const LIMITS: Limits = Limits::COSMOS;
+const LIMITS: Limits = CosmosNoSql::LIMITS;
 pub struct Cosmos(pub ContainerClient);
 #[derive(Serialize, Deserialize)]
 struct Row<T> {
@@ -128,5 +129,15 @@ impl<T: Entity> Backend<T> for Cosmos {
             .await
             .map_err(failure)?;
         Ok(())
+    }
+}
+
+/// The SDK asks the service for the container, so a missing one is found here.
+impl Connect for CosmosNoSql {
+    type Connection = DatabaseClient;
+    type Adapter<T: Mapped> = Cosmos;
+    async fn open<T: Mapped>(database: &DatabaseClient, table: &str) -> Result<Cosmos> {
+        let container = database.container_client(table.to_owned(), None).await;
+        container.map(Cosmos).map_err(Error::storage)
     }
 }

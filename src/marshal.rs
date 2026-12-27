@@ -360,7 +360,11 @@ pub struct JsonText(pub Limits);
 impl Marshaler for JsonText {
     type Stored = String;
     fn marshal<T: Entity>(&self, value: &T) -> Result<String> {
-        let limits = self.0;
+        // MongoDB stores NaN, but JSON text turns it into null.
+        let limits = Limits {
+            non_finite: false,
+            ..self.0
+        };
         let text = limits.text(value)?;
         limits.prove(value, &text, || from_text(&text))?;
         if limits.cosmos_system {

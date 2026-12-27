@@ -166,27 +166,44 @@ async fn lost_answers_are_storage_errors<B: Backend<Match>>(
 mod firestore {
     use super::*;
     use gcloud_sdk::google::firestore::v1::firestore_client::FirestoreClient;
-    use keyloom::gcp::firestore::Firestore;
+    use keyloom::gcp::{
+        FirestoreNative,
+        firestore::{Client, Firestore, FirestoreDatabase},
+    };
+
+    const DATABASE: &str = "projects/keyloom-local/databases/(default)";
 
     fn emulator() -> &'static str {
         local_endpoint("127.0.0.1:18082", "127.0.0.1:4588")
     }
-    async fn repository<T: Entity>(address: &str, collection: &str) -> Repository<T, Firestore> {
-        let database = "projects/keyloom-local/databases/(default)";
-        let client = GoogleApi::from_function_with_credentials(
+    async fn client(address: &str) -> Client {
+        GoogleApi::from_function_with_credentials(
             FirestoreClient::new,
             format!("http://{address}"),
-            Some(database.into()),
+            Some(DATABASE.into()),
             anonymous::Builder::new().build(),
         )
         .await
-        .unwrap();
-        Repository::new(Firestore::new(client, database, collection))
+        .unwrap()
+    }
+    async fn repository<T: Entity>(address: &str, collection: &str) -> Repository<T, Firestore> {
+        Repository::new(Firestore::new(client(address).await, DATABASE, collection))
     }
     #[tokio::test]
     #[ignore = "requires the Firestore emulator at 127.0.0.1:18082"]
     async fn firestore_contract() -> Result<()> {
         local_contract(&repository(emulator(), &unique()).await).await?;
+        let database = FirestoreDatabase::new(client(emulator()).await, DATABASE);
+        mapped::<FirestoreNative>(database, &unique()).await?;
+        // Firestore creates a missing collection, so check that the writes reach the named one.
+        let collection = unique();
+        let names = TableNames::as_declared().exact::<Match>(&collection);
+        let database = FirestoreDatabase::new(client(emulator()).await, DATABASE);
+        let named = Database::<FirestoreNative>::new(database, names);
+        let named = named.repository_here::<Match>().await?;
+        named.create(&sample()).await?;
+        let direct = repository::<Match>(emulator(), &collection).await;
+        assert!(direct.get(&sample().key()?).await?.is_some());
         accepts_every_key(&repository(emulator(), &unique()).await).await?;
         // Google's emulator enforces the 1 MiB limit of Standard edition.
         if use_floci() {
@@ -219,7 +236,10 @@ mod bigtable {
         ColumnFamily, CreateTableRequest, DeleteTableRequest, Table,
         bigtable_table_admin_client::BigtableTableAdminClient,
     };
-    use keyloom::gcp::bigtable::Bigtable;
+    use keyloom::gcp::{
+        CloudBigtable,
+        bigtable::{Bigtable, BigtableInstance},
+    };
 
     const EMULATOR: &str = "127.0.0.1:18086";
     const FAMILY: &str = "entity.v1";
@@ -276,6 +296,8 @@ mod bigtable {
     async fn bigtable_contract() -> Result<()> {
         with_table(async |table| {
             local_contract(&repository(EMULATOR, table, FAMILY)).await?;
+            let instance = BigtableInstance::new(client(EMULATOR), FAMILY, "");
+            mapped::<CloudBigtable>(instance, table).await?;
             accepts_every_key(&repository(EMULATOR, table, FAMILY)).await?;
             reads_back_a_large_record(&repository(EMULATOR, table, FAMILY)).await?;
             leaves_other_families_alone(table).await

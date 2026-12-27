@@ -49,7 +49,7 @@ docker compose up --detach --wait --wait-timeout 240
 cargo test --locked --features dynamodb,cosmos-emulator,firestore,bigtable-emulator,oracle,mongo --test contract --test values --test failures -- --include-ignored
 ```
 
-Regular `cargo test` skips the service tests. It runs the table of values in memory, also alone with `cargo test --locked --test values`. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode, a direct MongoDB connection and anonymous credentials for the Google emulators.
+Regular `cargo test` skips the service tests. It runs the table of values in memory, also alone with `cargo test --locked --test values`. `cargo test --locked --test mapping` checks table names and the choice of a service, always in memory. The contract tests open a mapped entity on each database. The integration tests create randomized temporary tables, a database or a collection and clean them up on success. Starting Compose alone creates no application schema. The [contract tests](../tests/contract.rs) show how to configure each SDK, including the local AWS credentials, the documented public Cosmos emulator key, Oracle on-premises mode, a direct MongoDB connection and anonymous credentials for the Google emulators.
 
 ## Inspect, stop and reset
 

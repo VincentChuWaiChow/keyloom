@@ -152,6 +152,24 @@ The independent reviews found defects that the table did not show at first, such
 
 Not tested: any managed service. The size of a record and the length of an Oracle key come from the documentation of the providers, and Community Edition does not enforce the key limit.
 
+## Mapping
+
+26 December 2026 · Rust 1.100.1 · Linux x86-64 · the images pinned in [compose.yaml](compose.yaml) and [compose.floci.yaml](compose.floci.yaml)
+
+These runs cover KL-15.
+
+| Check | Result |
+|---|---|
+| `cargo test`, without a database | The 10 tests in `tests/mapping.rs` passed, and the 9 pairs of documentation tests that show what must not compile. |
+| `bash scripts/test-local.sh`, all six databases | 20 contract tests, 62 failure tests and 17 tests in `tests/values/` passed, none ignored. The contract test of each database also runs through its `Database`, typed and as a `DynRepository`. |
+| Both GitHub workflows, run on this machine | Every step passed, with each adapter alone, with all of them and with Floci. |
+| `tests/mapping.rs` and `tests/values/` with `serde_json/arbitrary_precision`, without a database | 10 and 9 tests passed. |
+| Unusual table names, sent to the local MongoDB and the Cosmos DB emulator | The Cosmos DB SDK dropped a tab or a line break from the name and opened another container. Keyloom now refuses such a name. MongoDB refused a leading dot, which its documentation does not list. |
+
+Independent reviews planted about 200 mistakes in copies of the code, one at a time. The tests missed some of them at first, such as a dropped Bigtable app profile. Each has a test now, apart from a rule that would refuse any white space at the end of a Cosmos DB name instead of only a space.
+
+Not tested: any managed service. The other naming rules come from the documentation of the providers.
+
 ## How to interpret the evidence
 
 The [baseline record](evidence/baseline/VERIFICATION.md) and its logs are preserved verbatim. Its historical checksum list applies to the input package, not the renamed files. The repository has no root checksum manifest, because Git already tracks every file. [scripts/release-checksums.sh](scripts/release-checksums.sh) generates one for a release. On 18 December the source modules under `src/` matched the input byte for byte. They have moved and changed since. The Cargo package, imports, local MongoDB test database and documentation now use Keyloom. The existing verification environment names and target prefix have been retained.
