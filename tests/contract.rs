@@ -313,10 +313,11 @@ async fn corrupted_identity_does_not_escape_repository() -> Result<()> {
     Ok(())
 }
 
+/// Runs `check` on a new table. It gets a function that builds an adapter with the default limits.
 #[cfg(feature = "oracle-nosql")]
-#[tokio::test]
-#[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
-async fn oracle_local_contract() -> Result<()> {
+async fn with_oracle_table(
+    check: impl AsyncFnOnce(&dyn Fn() -> keyloom::oracle::nosql::OracleNosql) -> Result<()>,
+) -> Result<()> {
     use oracle_nosql_rust_sdk::{HandleBuilder, HandleMode, TableRequest};
     // Floci emulates the cloud API, which the SDK reaches locally through Cloudsim mode.
     let mode = if use_floci() {
@@ -347,21 +348,76 @@ async fn oracle_local_contract() -> Result<()> {
         .wait_for_completion_ms(&handle, 30000, 300)
         .await
         .map_err(Error::storage)?;
-    let repo = Repository::new(keyloom::oracle::nosql::OracleNosql {
-        handle,
-        table: table.clone(),
-    });
-    let result = local_contract(&repo).await;
-    let handle = &repo.backend().handle;
+    let adapter = || keyloom::oracle::nosql::OracleNosql::new(handle.clone(), &table);
+    let result = check(&adapter).await;
     TableRequest::new(&table)
         .statement(&format!("DROP TABLE {table}"))
-        .execute(handle)
+        .execute(&handle)
         .await
         .map_err(Error::storage)?
-        .wait_for_completion_ms(handle, 30000, 300)
+        .wait_for_completion_ms(&handle, 30000, 300)
         .await
         .map_err(Error::storage)?;
     result
+}
+
+#[cfg(feature = "oracle-nosql")]
+#[tokio::test]
+#[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
+async fn oracle_local_contract() -> Result<()> {
+    with_oracle_table(async |adapter| local_contract(&Repository::new(adapter())).await).await
+}
+
+#[cfg(feature = "oracle-nosql")]
+#[tokio::test]
+#[ignore = "requires local Oracle NoSQL HTTP proxy at 127.0.0.1:18081"]
+async fn oracle_key_limit() -> Result<()> {
+    use keyloom::{Entity, Limits};
+    /// The id is `MATCH`, so the partition has the other bytes.
+    fn with_key_of(bytes: usize) -> Match {
+        let match_id = "x".repeat(bytes - "MATCH".len());
+        Match {
+            match_id,
+            ..sample()
+        }
+    }
+    fn is_refused(result: Result<()>) -> bool {
+        matches!(result, Err(Error::Unstorable { path, .. }) if path == "the key")
+    }
+    with_oracle_table(async |adapter| {
+        let default = Repository::new(adapter());
+        let higher = Limits::TEXT.with_max_key_bytes(65);
+        let higher = Repository::new(adapter().with_limits(higher));
+        let unlimited = Repository::new(adapter().with_limits(Limits::TEXT));
+        for (repo, fits, too_long) in [
+            (&default, 64, Some(65)),
+            (&higher, 65, Some(66)),
+            // The longest partition that a `Key` allows.
+            (&unlimited, 133, None),
+        ] {
+            let game = with_key_of(fits);
+            repo.create(&game).await?;
+            let row = repo.get(&game.key()?).await?.unwrap();
+            assert_eq!(row.value, game);
+            repo.replace(&row).await?;
+            if let Some(bytes) = too_long {
+                let game = with_key_of(bytes);
+                assert!(is_refused(repo.create(&game).await), "{bytes}");
+                assert!(repo.get(&game.key()?).await?.is_none());
+            }
+        }
+        // A record with a longer key can still be read and deleted, but not written.
+        let k = with_key_of(65).key()?;
+        let mut row = default.get(&k).await?.unwrap();
+        row.value.score += 1;
+        assert!(is_refused(default.replace(&row).await));
+        let row = default.get(&k).await?.unwrap();
+        assert_eq!(row.value, with_key_of(65));
+        default.delete(&row).await?;
+        assert!(default.get(&k).await?.is_none());
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(feature = "cosmos-emulator")]

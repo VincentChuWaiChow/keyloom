@@ -23,16 +23,16 @@ The second part fixes defects that exist today. On 25 December 2026, 148 difficu
 ### What changes for existing users
 
 - **Some writes that work today are refused.** Examples are integers beyond 2<sup>53</sup> − 1 on Cosmos DB, values nested 97 levels or deeper, and keys longer than 64 bytes on Oracle NoSQL unless the application sets another limit. The [design](design.md#newly-refused-values) lists all of them.
-- **A stored record that can be read today can still be read and deleted.** If it holds a refused value, it cannot be replaced until that value is changed. A record that is already stuck stays stuck. It has to be repaired with the database's own SDK.
+- **A stored record that can be read today can still be read and deleted**, apart from [known limits 14 and 15](design.md#known-limits). If it holds a refused value, it cannot be replaced until that value is changed. A record that is already stuck stays stuck. It has to be repaired with the database's own SDK.
 - **Some code does not compile any more.** The design lists the [source-level breaks](design.md#source-level-breaks).
-- **A write costs more CPU time.** A record of 9.5 KB took about 140 µs to prepare instead of 12 µs.
+- **A write costs more CPU time.** A record of 6.5 KB took about 90 µs to prepare instead of 9 µs.
 
 Entities, stored records and hand-built adapters otherwise stay as they are. The mapping is optional.
 
-### What Vince decides
+### What Vince decided
 
-1. Whether DynamoDB can also store typed attributes, as PHP does ([Requirement 13](#requirement-13-typed-attributes-on-dynamodb)). The recommendation is to keep JSON text and to allow typed attributes per table.
-2. Whether the newly refused values and the default of 64 bytes for an Oracle key are acceptable. The recommendation is yes, because the alternative is a failure in production.
+1. DynamoDB keeps JSON text by default, and a table can opt in to typed attributes, as PHP writes them ([Requirement 13](#requirement-13-typed-attributes-on-dynamodb)). Decided on 26 December 2026.
+2. The newly refused values and the default of 64 bytes for an Oracle key are part of the spec, which Vince merged on 26 December 2026.
 
 ### Relation to other work
 
@@ -125,7 +125,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 
 1. WHEN a mapped entity is opened on an in-memory database, THE adapter SHALL apply the table rule of the declared service, and to the key and the payload both the limits of that service and those of JSON text, which the in-memory database stores.
 2. WHEN two repositories open the same physical table on one in-memory database, they SHALL see the same records.
-3. THE Keyloom crate SHALL offer a check that tells, without a connection, whether an entity fits every supported service. It SHALL cover the values, the encoded size, the decoding step and the key length. It does not cover index attributes.
+3. THE Keyloom crate SHALL offer a check that tells, without a connection, whether an entity fits every supported service. It SHALL cover the values, the encoded size, the decoding step, the comparison and the key length. It does not cover index attributes.
 
 ### Requirement 6: Store a value exactly or refuse it
 
@@ -152,7 +152,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 1. WHEN a Marshaler has encoded a record, it SHALL decode the result before the write is sent.
 2. IF that decoding fails, THEN THE Marshaler SHALL return a local refusal.
 3. IF the decoded entity has another key than the original, THEN THE Marshaler SHALL return a local refusal.
-4. IF the decoded entity could not be written again unchanged, THEN THE Marshaler SHALL return a local refusal.
+4. IF the decoded entity could not be written again, or would write something else, THEN THE Marshaler SHALL return a local refusal. The [design](design.md#marshalling) lists the differences that do not count.
 
 ### Requirement 8: Give the same result in every build
 
@@ -195,7 +195,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 2. THE existing implementations of `Entity` SHALL compile unchanged.
 3. THE pull requests SHALL name every source-level break in their descriptions.
 4. IF a value that is accepted today is refused in the future, THEN the [design](design.md#newly-refused-values) SHALL list it with the reason.
-5. IF a stored record holds a value that is newly refused, THEN a read and a `delete` SHALL work as before, and `replace` SHALL return a local refusal.
+5. IF a stored record holds a value that is newly refused, THEN a read and a `delete` SHALL work as before, and `replace` SHALL return a local refusal, except where the [design](design.md#accepted-changes) names another result.
 6. WHEN the code is merged, `docs/Keyloom-Specification.md` SHALL describe it in the same pull request, and a decision record SHALL state the reasons.
 
 ### Requirement 12: Add a database without changing Keyloom
@@ -210,7 +210,7 @@ Entities, stored records and hand-built adapters otherwise stay as they are. The
 
 ### Requirement 13: Typed attributes on DynamoDB
 
-**Waiting for Vince's decision. No other requirement depends on this one.**
+**Vince chose this on 26 December 2026. No other requirement depends on it.**
 
 **User Story:** As a DynamoDB user, I want the option to store fields as typed attributes, as PHP's `Marshaler` does, so that the AWS console and other tools can read them.
 

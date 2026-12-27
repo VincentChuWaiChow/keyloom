@@ -10,14 +10,14 @@ if (( $# > 1 )); then usage >&2; exit 2; fi
 choice=${1:-all}
 services=()
 compose_file=compose.yaml
-tests=(--test contract --test failures)
+tests=(--test contract --test failures --test values)
 # Set on every path so an inherited value cannot redirect a run.
 export KEYLOOM_TEST_TARGET=vendor
 case "$choice" in
     all) features=dynamodb,cosmos-emulator,firestore,bigtable-emulator,oracle,mongo ;;
     cosmos|bigtable) features="$choice-emulator"; services=("$choice") ;;
     dynamodb|firestore|oracle|mongo) features="$choice"; services=("$choice") ;;
-    # The failure tests know only the vendor addresses.
+    # The other test files know only the vendor addresses.
     floci) features=dynamodb,cosmos-emulator,firestore,oracle; compose_file=compose.floci.yaml; KEYLOOM_TEST_TARGET=floci; tests=(--test contract) ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;

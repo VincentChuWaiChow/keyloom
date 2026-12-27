@@ -118,6 +118,30 @@ Unlike Eloquent, no write replaces a change that it has not seen. `save` returns
 
 `update_or_create` can run the change again after a lost race, so the change must only edit the entity it gets. After `Error::Storage` or a timeout around the call, the write may be stored, and calling again can count twice. The method documentation lists the two cases in which Cosmos DB or a service with the MongoDB protocol can apply a change twice within one call. [KL-13](docs/Keyloom-Specification.md) has the exact rules, and the [feature list](.kiro/specs/eloquent-style-methods/requirements.md#eloquent-feature-list) says which other Eloquent features fit.
 
+### Values that a database cannot hold
+
+A write returns `Error::Unstorable` if the database could not give the entity back unchanged. Examples are NaN in JSON text and an integer above 2<sup>53</sup> − 1 on Cosmos DB. Nothing is sent, and the value has to change first. The error names the field where Keyloom knows it, otherwise `the record` or `the key`. It never quotes a value, but it can quote a map key.
+
+```rust
+match repo.create(&game).await {
+    Err(Error::Unstorable { path, reason }) => eprintln!("cannot store {path}: {reason}"),
+    result => result?,
+}
+```
+
+The in-memory backend applies only the rules for JSON text. To learn in a unit test whether an entity fits every supported database, check it against the strictest limits.
+
+```rust
+use keyloom::{Limits, Result};
+
+#[test]
+fn fits_every_database() -> Result<()> {
+    Limits::PORTABLE.check(&Match::new("M-1042"))
+}
+```
+
+This does not cover the index attributes of DynamoDB. [KL-14](docs/Keyloom-Specification.md#3-storage-and-failure-semantics) has the rules and the exceptions.
+
 ## Select a backend
 
 Adapters are grouped by cloud provider, then by database. Enable the feature for one database, or a provider feature (`aws`, `azure`, `gcp`, `oracle`) for all of its databases. A provider feature grows when an adapter is added, so prefer the database feature in an application.
@@ -130,7 +154,7 @@ Supply long-lived clients configured by the host for credentials, transport, tim
 | `azure::cosmos` | `cosmos` · `Cosmos(container_client)` | Azure Cosmos DB for NoSQL, partition path `/pk`, string `id`, nested `payload` | Create, then ETag If-Match | Linux vNext emulator |
 | `gcp::firestore` | `firestore` · `Firestore::new(client, database, collection)` | Firestore in Native mode, JSON string `payload`, string `rev`, document name built from both key parts | Create if absent, then `update_time` match | Google's emulator and Floci |
 | `gcp::bigtable` | `bigtable` · `Bigtable::new(client, table, family, app_profile)` | Row key `pk#id`, one column family with the cells `payload` and `rev` | `CheckAndMutateRow` on the family, then on the newest `rev` | Google's emulator |
-| `oracle::nosql` | `oracle-nosql` · `OracleNosql { handle, table }` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
+| `oracle::nosql` | `oracle-nosql` · `OracleNosql::new(handle, table)` | Oracle NoSQL, string `pk`, `id`, `payload` | if_absent, then if_version | Oracle NoSQL CE through HTTP Proxy |
 | `mongo` | `mongo` · `Mongo(collection)` | MongoDB Collection<Document>, `_id = pk#id`, nested BSON payload, string `rev` | Insert, then exact _id and revision filter | MongoDB 7.0.16 locally. TencentDB unverified |
 
 `mongo` sits outside the providers because it speaks a protocol that several of them host. MongoDB Atlas, Amazon DocumentDB, Azure DocumentDB, TencentDB for MongoDB and Firestore Enterprise all accept MongoDB clients. None has been tested here, so no provider module claims them.
@@ -139,6 +163,15 @@ The in-memory adapter uses a mutex and JSON and has no persistence. For Oracle N
 
 ```sql
 CREATE TABLE Matches (pk STRING, id STRING, payload STRING, PRIMARY KEY (SHARD(pk), id))
+```
+
+Oracle documents a limit of 64 bytes for a primary key in its cloud service, so `OracleNosql` refuses to write a longer one. Two UUIDs already take 72 bytes. A server of your own has no such limit. If Oracle raised the limit of your cloud service, pass `Limits::TEXT.with_max_key_bytes(n)` instead.
+
+```rust
+use keyloom::{Limits, oracle::nosql::OracleNosql};
+
+let cloud = OracleNosql::new(handle, "Matches");
+let own_server = OracleNosql::new(own_handle, "Matches").with_limits(Limits::TEXT);
 ```
 
 [examples/verify_managed.rs](examples/verify_managed.rs) builds the clients for both Google databases. Use the same `gcloud-sdk` (0.34) or `bigtable_rs` (0.5) version as Keyloom, because the constructors take their types.
@@ -154,7 +187,7 @@ gcloud bigtable app-profiles create keyloom --instance=INSTANCE --route-to=CLUST
 
 Use a single authoritative write region for this contract. DynamoDB point reads request strong consistency. Oracle requests absolute consistency. Cosmos and MongoDB inherit the client and deployment configuration. Validate the Cosmos container separately at startup because a missing resource can also return 404. Use acknowledged MongoDB writes and a primary read preference. For a sharded collection use _id as the shard key and verify uniqueness and routing. Confirm the target TencentDB version, topology, supported driver options, TLS and retry behavior before adopting it.
 
-Restrict cross-provider payloads to compatible Serde data, including finite numbers and integers within the target's exact range. Test real records for size, precision, schema evolution and round trips. This library has no automatic schema migration, global transaction, tenant policy, failover or universal query engine.
+Keyloom checks finite numbers, integer ranges, nesting and most size limits before each write. [KL-14](docs/Keyloom-Specification.md#3-storage-and-failure-semantics) lists the limits of each database and the few values that read back changed. Test real records for schema evolution. This library has no automatic schema migration, global transaction, tenant policy, failover or universal query engine.
 
 ## Model the tournament lookup
 
@@ -219,8 +252,10 @@ The [Docker setup](docs/Local-Development.md) starts the required services. For 
 Start the six disposable local services listed in [the verification record](VERIFICATION.md). The tests use local endpoints, fake AWS credentials, unique temporary tables and collections, and cleanup on success. They require no cloud account.
 
 ```sh
-cargo test --locked --all-features --test contract -- --ignored
+cargo test --locked --all-features --test contract --test values -- --ignored
 ```
+
+`tests/values/` writes a table of difficult values to each database. Every value must read back unchanged, be refused, or change as KL-14 says. `cargo test --locked --test values` runs it in memory, without Docker.
 
 The test suite exercises duplicate creates, concurrent writers, stale deletes, immutable keys, delete and recreate, invalid components, projection collisions, shard coverage and GSI pagination. It tests both layouts at 1 and 8 shards and moves one match to a different bracket. The same generic contract can be called with a new repository for another backend. Use an isolated test dataset and read-your-writes settings.
 

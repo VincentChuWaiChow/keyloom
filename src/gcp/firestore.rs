@@ -1,5 +1,9 @@
 //! Firestore in Native mode. Use one collection per entity type and exempt it from indexing.
-use crate::{Backend, Entity, Error, Key, Result, nonce};
+use crate::{
+    Backend, Entity, Error, Key, Limits, Result,
+    marshal::{JsonText, Marshaler},
+    nonce,
+};
 use gcloud_sdk::{
     GoogleApi, GoogleAuthMiddleware,
     google::firestore::v1::{
@@ -21,6 +25,8 @@ const MAX_RESPONSE: usize = 32 << 20;
 /// create that succeeded as a conflict.
 pub type Client = GoogleApi<FirestoreClient<GoogleAuthMiddleware>>;
 
+/// The largest document depends on the edition, so the service checks the size.
+const CODEC: JsonText = JsonText(Limits::TEXT);
 pub struct Firestore {
     client: Client,
     database: String,
@@ -144,13 +150,13 @@ impl<T: Entity> Backend<T> for Firestore {
         let Some(ValueType::StringValue(body)) = body else {
             return Err(Error::Corrupt);
         };
-        Ok(Some((serde_json::from_str(&body)?, v)))
+        Ok(Some((CODEC.unmarshal(body)?, v)))
     }
     async fn write(&self, k: &Key, t: &T, expected: Option<&Timestamp>) -> Result<Timestamp> {
         let document = Operation::Update(Document {
             name: self.name(k),
             fields: HashMap::from([
-                ("payload".into(), text(serde_json::to_string(t)?)),
+                ("payload".into(), text(CODEC.marshal(t)?)),
                 // update_time stays the same when a write changes nothing, which would leave the
                 // old token valid. A new rev makes every write a change.
                 ("rev".into(), text(nonce())),
