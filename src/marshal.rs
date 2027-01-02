@@ -15,8 +15,7 @@ use std::{
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Containers inside each other, with the entity itself as level 1. MongoDB documents 100 levels
-/// and serde_json reads 127. Four are left for the row around the entity.
+/// MongoDB documents 100 levels and serde_json reads 127. Four are left for the row around the entity.
 const MAX_DEPTH: usize = 96;
 
 /// serde_json writes a number as a struct with this name when any crate in the build turns on its
@@ -52,7 +51,7 @@ const COSMOS_ADDS: &str = "_attachments";
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// The smallest and the largest integer. None means that text holds every integer.
-    integers: Option<(i64, i64)>,
+    integers: Option<(i128, i128)>,
     /// Whether NaN and infinity survive. JSON turns them into null.
     non_finite: bool,
     /// Whether the values become BSON: string map keys, no 128-bit integers, no Extended JSON.
@@ -61,12 +60,16 @@ pub struct Limits {
     parsed: bool,
     /// Whether Cosmos DB adds a field to an object that has one of its own names.
     cosmos_system: bool,
+    /// Whether DynamoDB keeps each field as an attribute of its own. Its numbers are decimals.
+    typed: bool,
+    /// Containers inside each other, with the entity itself as level 1.
+    depth: usize,
     /// The largest record in bytes.
     bytes: usize,
     /// The most bytes that both parts of the key take together.
     key_bytes: usize,
 }
-const EXACT_DOUBLE: i64 = (1 << 53) - 1;
+const EXACT_DOUBLE: i128 = (1 << 53) - 1;
 impl Limits {
     /// JSON text of any size. For a service whose size limit depends on an edition or a quota.
     pub const TEXT: Self = Self {
@@ -75,12 +78,23 @@ impl Limits {
         bson: false,
         parsed: false,
         cosmos_system: false,
+        typed: false,
+        depth: MAX_DEPTH,
         bytes: usize::MAX,
         key_bytes: usize::MAX,
     };
     pub(crate) const DYNAMODB: Self = Self {
         bytes: 400 << 10,
         ..Self::TEXT
+    };
+    /// DynamoDB documents 38 digits and 32 levels, of which the last one can only be a scalar. A
+    /// parsed number has 64 bits, so an integer beyond that would become a float.
+    pub(crate) const DYNAMODB_TYPED: Self = Self {
+        integers: Some((i64::MIN as i128, u64::MAX as i128)),
+        parsed: true,
+        typed: true,
+        depth: 31,
+        ..Self::DYNAMODB
     };
     /// Microsoft documents every number as an IEEE 754 double. The emulator keeps more than that.
     pub(crate) const COSMOS: Self = Self {
@@ -91,15 +105,16 @@ impl Limits {
         ..Self::TEXT
     };
     pub(crate) const MONGODB: Self = Self {
-        integers: Some((i64::MIN, i64::MAX)),
+        integers: Some((i64::MIN as i128, i64::MAX as i128)),
         non_finite: true,
         bson: true,
         parsed: true,
         bytes: 16 << 20,
         ..Self::TEXT
     };
-    /// The strictest rule of every service. An entity that passes can move to any of them. One KiB
-    /// of the DynamoDB item is left for the key and the fields beside the payload.
+    /// The strictest rule of every service, apart from typed attributes on DynamoDB. An entity that
+    /// passes can move to any of them. One KiB of the DynamoDB item is left for the key and the
+    /// fields beside the payload.
     pub const PORTABLE: Self = Self {
         non_finite: false,
         integers: Self::COSMOS.integers,
@@ -109,6 +124,7 @@ impl Limits {
         ..Self::MONGODB
     };
     /// The most bytes of JSON text for the entity. The key and the other fields of a row come on top.
+    /// The limits of `aws::DynamoDbTyped` count the size as typed attributes, and the text can be longer.
     pub const fn with_max_bytes(self, bytes: usize) -> Self {
         Self { bytes, ..self }
     }
@@ -118,11 +134,12 @@ impl Limits {
     }
     /// The smallest and the largest integer, also inside a `serde_json::Value`.
     pub const fn with_integers(self, min: i64, max: i64) -> Self {
-        let integers = Some((min, max));
+        let integers = Some((min as i128, max as i128));
         Self { integers, ..self }
     }
     /// Runs every step of a write of JSON text except the request: values, size, decoding, key and
-    /// comparison. It does not know the index attributes.
+    /// comparison. It does not know the index attributes. Typed attributes have to pass as JSON text
+    /// too, because the in-memory store keeps that, so it can refuse one that DynamoDB would store.
     pub fn check<T: Entity>(&self, entity: &T) -> Result<()> {
         JsonText(*self).marshal(entity).map(drop)
     }
@@ -150,8 +167,22 @@ impl Limits {
     pub(crate) fn text(&self, value: &impl Serialize) -> Result<String> {
         self.walk(value)?;
         let text = serde_json::to_string(value).map_err(encoding)?;
-        self.fits(text.len())?;
+        if !self.typed {
+            self.fits(text.len())?;
+        }
         Ok(text)
+    }
+    /// The entity as typed attributes, still as JSON, with its text and its size.
+    pub(crate) fn typed(&self, value: &impl Serialize) -> Result<(String, Value, usize)> {
+        let text = self.text(value)?;
+        let mut typed = serde_json::from_str(&text).map_err(encoding)?;
+        if !matches!(typed, Value::Object(_)) {
+            return Err(whole("typed attributes need a struct or a map"));
+        }
+        each_number(&mut typed, &decimal);
+        let bytes = typed_size(&typed);
+        self.fits(bytes)?;
+        Ok((text, typed, bytes))
     }
     /// Fails at the first part of the value that the service cannot hold. Stores nothing.
     pub(crate) fn walk(&self, value: &impl Serialize) -> Result<()> {
@@ -365,7 +396,13 @@ impl Marshaler for JsonText {
             non_finite: false,
             ..self.0
         };
-        let text = limits.text(value)?;
+        let text = if limits.typed {
+            let (text, typed, _) = limits.typed(value)?;
+            limits.prove(value, &text, || from_typed(typed))?;
+            text
+        } else {
+            limits.text(value)?
+        };
         limits.prove(value, &text, || from_text(&text))?;
         if limits.cosmos_system {
             limits.prove(value, &text, || from_cosmos(&text))?;
@@ -437,7 +474,7 @@ pub(crate) fn from_parsed<T: DeserializeOwned>(mut value: Value) -> serde_json::
         let f = n.as_f64()?;
         let number = serde_json::Number::from_f64(f)?;
         let same = f as i128 == i || digits(&number.to_string()) == digits(&n.to_string());
-        (same && i.unsigned_abs() > EXACT_DOUBLE as u128).then_some(number)
+        (same && i.abs() > EXACT_DOUBLE).then_some(number)
     };
     each_number(&mut value, &|n| {
         beyond.set(beyond.get() || float_again(n).is_some());
@@ -451,6 +488,53 @@ pub(crate) fn from_parsed<T: DeserializeOwned>(mut value: Value) -> serde_json::
         }
     }
     T::deserialize(&value)
+}
+/// The number as DynamoDB can return it, without the point of 1.0 and the sign of -0.0. A whole `f64`
+/// gets its exact value, because JSON has only its shortest digits, and those can be another integer.
+/// An `f32` cannot be told apart here, so its shortest digits count.
+fn decimal(n: &serde_json::Number) -> Option<serde_json::Number> {
+    if let Some(i) = n.as_i64() {
+        return Some(i.into());
+    }
+    if let Some(i) = n.as_u64() {
+        return Some(i.into());
+    }
+    let f = n.as_f64()?;
+    match f {
+        _ if f.fract() != 0.0 => serde_json::Number::from_f64(f),
+        ..0.0 if f >= i64::MIN as f64 => Some((f as i64).into()),
+        0.0.. if f < u64::MAX as f64 => Some((f as u64).into()),
+        _ => serde_json::Number::from_f64(f),
+    }
+}
+/// Decodes typed attributes that were turned into JSON.
+pub(crate) fn from_typed<T: DeserializeOwned>(mut value: Value) -> serde_json::Result<T> {
+    // The SDK returns the entries of a map in a random order, and `serde_json/preserve_order` would
+    // keep it. Some types can only be read in one order.
+    value.sort_all_objects();
+    each_number(&mut value, &decimal);
+    T::deserialize(&value)
+}
+/// The bytes that DynamoDB counts for a value. The documentation calls the size of a number
+/// approximate. DynamoDB Local counts one byte, one for each pair of digits around the decimal point,
+/// and one for a minus.
+/// <https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CapacityUnitCalculations.html>
+fn typed_size(v: &Value) -> usize {
+    match v {
+        Value::Null | Value::Bool(_) => 1,
+        Value::Number(n) => {
+            let text = n.to_string();
+            let (digits, exponent) = digits(&text);
+            let odd = exponent.rem_euclid(2) as usize;
+            1 + (digits.len() + odd).div_ceil(2) + usize::from(text.starts_with('-'))
+        }
+        Value::String(s) => s.len(),
+        Value::Array(a) => 3 + a.iter().map(|v| 1 + typed_size(v)).sum::<usize>(),
+        Value::Object(o) => {
+            let entries = o.iter().map(|(name, v)| 1 + name.len() + typed_size(v));
+            3 + entries.sum::<usize>()
+        }
+    }
 }
 /// Decodes the text in the form in which Cosmos DB returns it.
 pub(crate) fn from_cosmos<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
@@ -513,7 +597,7 @@ struct Check<'l> {
     level: usize,
 }
 impl Check<'_> {
-    fn integer(&self, v: impl TryInto<i64>) -> Checked {
+    fn integer(&self, v: impl TryInto<i128>) -> Checked {
         let Some((min, max)) = self.limits.integers else {
             return Ok(());
         };
@@ -529,10 +613,13 @@ impl Check<'_> {
         Ok(())
     }
     fn float(&self, v: f64) -> Checked {
-        if v.is_finite() || self.limits.non_finite {
-            return Ok(());
+        if !v.is_finite() && !self.limits.non_finite {
+            return refuse("NaN and infinity cannot be stored");
         }
-        refuse("NaN and infinity cannot be stored")
+        if self.limits.typed && v != 0.0 && !(1e-130..1e126).contains(&v.abs()) {
+            return refuse("a number on DynamoDB must be 0, or from 1e-130 to below 1e126");
+        }
+        Ok(())
     }
     /// A number from a `serde_json::Value`, as text.
     fn number(&self, text: &str) -> Checked {
@@ -540,6 +627,7 @@ impl Check<'_> {
         if v.is_infinite() {
             return refuse("the number is beyond the range of an f64");
         }
+        self.float(v)?;
         if !text.contains(['.', 'e', 'E']) {
             return self.integer(text.parse().unwrap_or(i128::MAX));
         }
@@ -561,6 +649,9 @@ impl Check<'_> {
         }
         if l.bson && EXTENDED_JSON.contains(&name) {
             return refuse("bson reads this name as another type");
+        }
+        if l.typed && !(1..=u16::MAX as usize).contains(&name.len()) {
+            return refuse("the name of an attribute needs 1 to 65535 bytes");
         }
         Ok(())
     }
@@ -616,8 +707,9 @@ impl<'c, 'l> Parts<'c, 'l> {
         // The name of a variant is an object around its values. A number is no container.
         let container = !matches!(kind, Kind::Number | Kind::Raw);
         check.level += usize::from(container) + usize::from(variant.is_some());
-        if check.level > MAX_DEPTH {
-            return refuse(format!("it is nested deeper than {MAX_DEPTH} levels"));
+        let depth = check.limits.depth;
+        if check.level > depth {
+            return refuse(format!("it is nested deeper than {depth} levels"));
         }
         if let Some(name) = variant {
             check.name(name)?;
@@ -859,6 +951,67 @@ impl ser::SerializeMap for Parts<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    /// Counted on DynamoDB Local 3.3.2, with items that fill the limit exactly.
+    #[test]
+    fn the_size_of_typed_attributes() {
+        let sizes = [
+            (r#"null"#, 1),
+            ("true", 1),
+            (r#""\u00e9""#, 2),
+            (r#"{"\u00e9": true}"#, 3 + 4),
+            ("[]", 3),
+            ("{}", 3),
+            (r#"[null, "ab"]"#, 3 + 2 + 3),
+            (r#"{"k001": true}"#, 3 + 6),
+            ("0", 1),
+            ("5", 2),
+            ("-5", 3),
+            ("99", 2),
+            ("123", 3),
+            ("120", 3),
+            ("1200", 2),
+            ("0.12", 2),
+            ("1.2", 3),
+            ("-1.2", 4),
+            ("0.012", 3),
+            ("12.34", 3),
+            ("1.234", 4),
+            ("1e-129", 2),
+            ("1.5e-7", 2),
+            ("1.5e-8", 3),
+            ("12345678901234567", 10),
+            ("-1234567890123456.7", 11),
+        ];
+        for (json, size) in sizes {
+            let value = serde_json::from_str(json).unwrap();
+            assert_eq!(super::typed_size(&value), size, "{json}");
+        }
+    }
+
+    /// DynamoDB Local returns the numbers in a map as they were sent. Another server may not.
+    #[test]
+    fn numbers_of_typed_attributes() {
+        let text = |f: f64| serde_json::to_string(&f).unwrap();
+        let numbers = [
+            ("1.0", "1".to_owned()),
+            ("-0.0", "0".into()),
+            ("1E2", "100".into()),
+            ("1.50", "1.5".into()),
+            ("-9007199254740993", "-9007199254740993".into()),
+            ("9007199254740993", "9007199254740993".into()),
+            ("-9223372036854775808.0", "-9223372036854775808".into()),
+            ("18446744073709551615", "18446744073709551615".into()),
+            // 2^64 is one more than the largest integer.
+            ("18446744073709551616", text(2f64.powi(64))),
+            ("1000000000000000000000", text(1e21)),
+        ];
+        for (sent, read) in numbers {
+            let value = serde_json::from_str(sent).unwrap();
+            let value: serde_json::Value = super::from_typed(value).unwrap();
+            assert_eq!(value.to_string(), read, "{sent}");
+        }
+    }
+
     /// An older version stored such an integer on Cosmos DB. A write refuses it, so the table in
     /// `tests/values` cannot have it.
     #[test]

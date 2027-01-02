@@ -19,13 +19,35 @@ mod dynamodb {
     };
     use keyloom::aws::dynamodb::Dynamo;
 
-    struct Table(Client, String);
-    impl Store for Table {
-        const NAME: &'static str = "DynamoDB";
-        /// 400 KiB without the JSON around the text and the other fields of the item.
-        const LONGEST_TEXT: Option<usize> = Some((400 << 10) - 21 - 56);
+    struct Table<const TYPED: bool>(Client, String);
+    impl<const TYPED: bool> Table<TYPED> {
+        fn adapter<T>(&self) -> Dynamo<T> {
+            let adapter = Dynamo::new(self.0.clone(), &self.1);
+            if TYPED {
+                adapter.with_typed_attributes()
+            } else {
+                adapter
+            }
+        }
+    }
+    impl<const TYPED: bool> Store for Table<TYPED> {
+        const NAME: &'static str = if TYPED {
+            "DynamoDB with typed attributes"
+        } else {
+            "DynamoDB"
+        };
+        /// 400 KiB without what is around the text and the other fields of the item.
+        const LONGEST_TEXT: Option<usize> = Some((400 << 10) - if TYPED { 13 } else { 21 } - 56);
+        const TYPED: bool = TYPED;
+        fn expected<'a>(name: &str, columns: [Expect<'a>; 3]) -> Expect<'a> {
+            if TYPED {
+                typed::expected(name, columns, false)
+            } else {
+                columns[Self::COLUMN]
+            }
+        }
         fn backend<T: Entity + 'static>(&self) -> impl Backend<T> {
-            Dynamo::new(self.0.clone(), &self.1)
+            self.adapter()
         }
         async fn drop_table(self) -> Result<()> {
             let request = self.0.delete_table().table_name(self.1);
@@ -36,6 +58,14 @@ mod dynamodb {
     #[tokio::test]
     #[ignore = "requires DynamoDB Local at 127.0.0.1:18000"]
     async fn values_on_dynamodb() -> Result<()> {
+        values::<false>().await
+    }
+    #[tokio::test]
+    #[ignore = "requires DynamoDB Local at 127.0.0.1:18000"]
+    async fn values_on_dynamodb_as_attributes() -> Result<()> {
+        values::<true>().await
+    }
+    async fn values<const TYPED: bool>() -> Result<()> {
         let config = Config::builder()
             .behavior_version(BehaviorVersion::latest())
             .endpoint_url("http://127.0.0.1:18000")
@@ -56,15 +86,15 @@ mod dynamodb {
                 .attribute_definitions(text.attribute_type(S).build().unwrap());
         }
         create.send().await.map_err(Error::storage)?;
-        let table = Table(client, table);
+        let table = Table::<TYPED>(client, table);
         let index = index_attributes_count(&table).await;
         every_value(table).await?;
         index
     }
-    async fn index_attributes_count(table: &Table) -> Result<()> {
+    async fn index_attributes_count<const TYPED: bool>(table: &Table<TYPED>) -> Result<()> {
         let (name, value) = ("gsi1pk", "x".repeat(1000));
-        let longest = Table::LONGEST_TEXT.unwrap() - name.len() - value.len();
-        let adapter = Dynamo::new(table.0.clone(), &table.1);
+        let longest = Table::<TYPED>::LONGEST_TEXT.unwrap() - name.len() - value.len();
+        let adapter = table.adapter();
         let repo = Repository::new(
             adapter.with_projection(move |_: &Row<String>| Ok(vec![(name, value.clone())])),
         );

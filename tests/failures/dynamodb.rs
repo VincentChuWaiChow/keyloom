@@ -312,6 +312,7 @@ async fn provider_failure_is_a_storage_error() -> Result<()> {
 #[tokio::test]
 async fn malformed_item_is_corrupt_and_malformed_payload_is_a_json_error() -> Result<()> {
     let string = |s: &str| Some(json!({"S": s}));
+    let map = |name: &str, kind: &str, v: Value| Some(json!({"M": {name: {kind: v}}}));
     let number = Some(json!({"N": "1"}));
     for (field, value, corrupt) in [
         ("payload", None, true),
@@ -320,6 +321,13 @@ async fn malformed_item_is_corrupt_and_malformed_payload_is_a_json_error() -> Re
         ("rev", number, true),
         ("payload", string("{"), false),
         ("payload", string(r#"{"match_id":"M-1042"}"#), false),
+        ("payload", map("match_id", "S", json!("M-1042")), false),
+        ("payload", map("score", "N", json!("x")), true),
+        ("payload", map("score", "NS", json!(["1"])), true),
+        ("payload", map("score", "SS", json!(["a"])), true),
+        ("payload", map("score", "BS", json!(["MQ=="])), true),
+        ("payload", map("score", "B", json!("MQ==")), true),
+        ("payload", Some(json!({"L": []})), true),
     ] {
         let case = format!("{field} = {value:?}");
         let mut item = stored("r1");
@@ -338,17 +346,44 @@ async fn malformed_item_is_corrupt_and_malformed_payload_is_a_json_error() -> Re
     Ok(())
 }
 
+/// Another program may already write typed attributes.
+#[tokio::test]
+async fn typed_attributes_are_read() -> Result<()> {
+    let game = sample();
+    let text = |s: &str| json!({"S": s});
+    let mut item = stored("r1");
+    item["payload"] = json!({"M": {
+        "match_id": text(&game.match_id),
+        "score": {"N": format!("{}.0", game.score)},
+        "group": {"M": {
+            "tournament": text(&game.group.tournament),
+            "region": text(&game.group.region),
+            "bracket": text(&game.group.bracket),
+            "round": text(&game.group.round),
+        }},
+    }});
+    let table = Table::new(Some(item), None);
+    let row = adapter(quick(serve(&table))).read(&game.key()?).await?;
+    assert_eq!(row, Some((game, "r1".to_owned())));
+    Ok(())
+}
+
 #[tokio::test]
 async fn value_that_cannot_be_encoded_is_not_sent() -> Result<()> {
     let table = Table::new(None, None);
     let client = Client::from_conf(quick(serve(&table)).build());
-    let (db, value) = (Dynamo::new(client, "matches"), Unencodable::new());
-    for expected in [None, Some(&"r1".to_owned())] {
-        let result = db.write(&value.key()?, &value, expected).await;
-        assert!(
-            matches!(result, Err(Error::Unstorable { .. })),
-            "{result:?}"
-        );
+    let value = Unencodable::new();
+    for db in [
+        Dynamo::new(client.clone(), "matches"),
+        Dynamo::new(client, "matches").with_typed_attributes(),
+    ] {
+        for expected in [None, Some(&"r1".to_owned())] {
+            let result = db.write(&value.key()?, &value, expected).await;
+            assert!(
+                matches!(result, Err(Error::Unstorable { .. })),
+                "{result:?}"
+            );
+        }
     }
     assert_eq!(table.lock().unwrap().requests, 0);
     Ok(())

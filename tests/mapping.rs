@@ -86,6 +86,7 @@ fn each_service_has_the_name_rule_of_its_provider() {
         &["", "ab", &x(256), "a b", "a/b", "tür"],
     );
     check::<Reporting>(&["abc"], &["ab"]);
+    check::<aws::DynamoDbTyped>(&["abc"], &["ab"]);
     check::<azure::CosmosNoSql>(
         &["a", "a b", " a", "a%62", "...", &umlauts],
         &[
@@ -162,6 +163,7 @@ fn an_id_never_changes() {
     // Applications compare their configuration with it.
     let ids = [
         aws::DynamoDb::ID,
+        aws::DynamoDbTyped::ID,
         azure::CosmosNoSql::ID,
         gcp::FirestoreNative::ID,
         gcp::CloudBigtable::ID,
@@ -171,6 +173,7 @@ fn an_id_never_changes() {
     ];
     let documented = [
         "aws/dynamodb",
+        "aws/dynamodb-typed",
         "azure/cosmos-nosql",
         "gcp/firestore",
         "gcp/bigtable",
